@@ -857,8 +857,20 @@ const esUrlValida = (typeof isValidHttpUrl === 'function')
 // vez de ocultar un enlace legítimo hasta que pase el job. Coherente con el
 // botón Postular, que ya usa url_bases bajo esta misma laxitud. Sólo se oculta
 // si el backend confirmó que el enlace está roto (false).
+function esPortadaEmpleosPublicos(valor) {
+  try {
+    const url = new URL(valor);
+    return ['www.empleospublicos.cl', 'empleospublicos.cl'].includes(url.hostname)
+      && !url.search
+      && ['/', '/index.aspx'].includes(url.pathname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 function basesMostrable(oferta) {
   return !!oferta.url_bases
+    && !esPortadaEmpleosPublicos(oferta.url_bases)
     && oferta.url_bases !== oferta.url_oferta
     && oferta.url_bases_valida !== false
     && (oferta.url_bases_valida === true || esUrlValida(oferta.url_bases));
@@ -3198,7 +3210,7 @@ async function _abrirModalLegacy(ofertaId) {
     const basesOk  = (o.url_bases_valida === false) ? false
                   : (o.url_bases_valida === true)  ? true
                   : esUrlValida(o.url_bases);
-    const urlPostular = ofertaOk ? o.url_oferta : (basesOk ? o.url_bases : null);
+    const urlPostular = ofertaOk ? o.url_oferta : (basesOk && !esPortadaEmpleosPublicos(o.url_bases) ? o.url_bases : null);
     const UI = window.UI_STRINGS || {};
     if (urlPostular) {
       btnPostular.disabled = false;
