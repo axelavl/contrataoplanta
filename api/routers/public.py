@@ -509,7 +509,7 @@ def get_estadisticas() -> dict[str, Any]:
                 WHERE COALESCE(o.detectada_en, o.creada_en, o.fecha_scraped, o.actualizada_en) >= NOW() - INTERVAL '7 days'
             ) AS nuevas_semana
         {ofertas_base_sql()}
-        WHERE {ACTIVE_OFFER_SQL}
+        WHERE {ACTIVE_OFFER_SQL} AND i.id IS NOT NULL
         GROUP BY i.id, i.nombre
         ORDER BY activas DESC, nuevas_semana DESC, nombre ASC
         LIMIT 5
