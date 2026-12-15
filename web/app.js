@@ -2139,7 +2139,12 @@ function setVistaListado(vista) {
 }
 
 // ── Carga principal de ofertas ─────────────────────────────────────────────
-async function cargarOfertas() {
+let _solicitudOfertas = 0;
+let _busquedaMedida = null;
+
+async function cargarOfertas({ medicion = null } = {}) {
+  const solicitud = ++_solicitudOfertas;
+  _busquedaMedida = null;
   renderEsqueletos();
 
   const params = new URLSearchParams({ pagina: estado.pagina, por_pagina: estado.por_pagina, orden: estado.orden });
@@ -2189,6 +2194,7 @@ async function cargarOfertas() {
     const resp = await fetchApi(`${endpoint}?${params}`);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
+    if (solicitud !== _solicitudOfertas) return;
 
     clearTimeout(_reintentoTimer);
     if (_reintentoIntervalo) clearInterval(_reintentoIntervalo);
@@ -2200,6 +2206,14 @@ async function cargarOfertas() {
       return estado.vista_listado === 'cerradas' ? key === 'closed' : key !== 'closed';
     });
     _ofertasPorId = new Map(ofertasFiltradas.map((o) => [Number(o.id), o]));
+    if (medicion && !esDestacadas && endpoint === '/api/ofertas'
+        && params.get('pagina') === '1' && Number.isInteger(data.total) && data.total >= 0) {
+      const evento = data.total === 0 ? 'busqueda_sin_resultados' : 'busqueda_con_resultados';
+      window.trackBusquedaMedida?.(evento, medicion);
+      if (data.total > 0) {
+        _busquedaMedida = { grupo: medicion, ids: new Set(_ofertasPorId.keys()), hasta: Date.now() + 30 * 60 * 1000 };
+      }
+    }
 
     // Actualizar contador
     const totalContador = data.total ?? ofertasFiltradas.length;
@@ -2238,6 +2252,7 @@ lista.innerHTML = header + itemsHtml;
     renderPaginacion(data.total ?? ofertasFiltradas.length, data.paginas ?? 1);
 
   } catch (err) {
+    if (solicitud !== _solicitudOfertas) return;
     console.error('Error cargando ofertas:', err);
     renderError(err);
   }
@@ -2900,7 +2915,7 @@ async function abrirFichaOferta(ofertaId) {
     onPostular: () => {
       const url = ofertaPostulable(o) ? o.url_oferta : (basesMostrable(o) ? o.url_bases : null);
       if (!url) return;
-      registrarClicPostular(o);
+      registrarClicPostular(o, url);
       window.open(url, '_blank', 'noopener,noreferrer');
     },
     onBases: () => { if (basesMostrable(o)) abrirVisorBases(o); },
@@ -3221,7 +3236,7 @@ async function _abrirModalLegacy(ofertaId) {
         // navegar nunca a un `javascript:`/`data:` scrapeado si el backend
         // marcara mal una fila.
         if (!isValidHttpUrl(urlPostular)) return;
-        registrarClicPostular(o);
+        registrarClicPostular(o, urlPostular);
         window.open(urlPostular, '_blank', 'noopener,noreferrer');
       };
     } else {
@@ -3898,7 +3913,12 @@ function buscar() {
       renta_min: estado.renta_min || null,
     });
   }
-  cargarOfertas();
+  const codigo = document.getElementById('filtro-region')?.selectedOptions?.[0]?.dataset.codigo;
+  const region = codigo ? String(codigo).padStart(2, '0') : 'sin-region';
+  const familia = estado.profesion || window.Profesiones?.detectar(estado.q) || 'sin-clasificar';
+  const hayCriterio = Boolean(estado.q || estado.region || estado.profesion || estado.sector
+    || estado.nivel || estado.renta_min || estado.renta_max || estado.comunas?.length);
+  cargarOfertas({ medicion: hayCriterio ? { region, familia } : null });
 }
 
 // Atajos de selección única: activar uno desactiva los demás (no se combinan).
@@ -4141,7 +4161,13 @@ function _cargarSectoresExplorados() {
 function _guardarSectoresExplorados(obj) {
   try { localStorage.setItem(SECTORES_KEY, JSON.stringify(obj)); } catch { /* quota */ }
 }
-function registrarClicPostular(oferta) {
+function registrarClicPostular(oferta, destino) {
+  const medida = _busquedaMedida;
+  if (medida && Date.now() <= medida.hasta && medida.ids.has(Number(oferta?.id))
+      && destino === oferta?.url_oferta && isValidHttpUrl(destino)) {
+    _busquedaMedida = null;
+    window.trackBusquedaMedida?.('busqueda_click_oficial', medida.grupo);
+  }
   window.track?.('apply-click', {
     id: oferta?.id,
     sector: (oferta?.sector || '').trim() || null,
