@@ -124,7 +124,7 @@ function renderMasActivas(lista) {
   }
   const filas = lista.map(inst => `
     <tr>
-      <td><a href="index.html?q=${encodeURIComponent(inst.nombre)}" class="inst-nombre">${inst.nombre}</a></td>
+      <td class="inst-celda"></td>
       <td><span class="badge-activas">${fmt(inst.activas)}</span></td>
       <td>${inst.nuevas_semana > 0 ? `<span class="badge-nuevas">+${inst.nuevas_semana}</span>` : '<span style="color:var(--texto3);font-size:12px">—</span>'}</td>
     </tr>
@@ -141,6 +141,20 @@ function renderMasActivas(lista) {
       <tbody>${filas}</tbody>
     </table>
   `;
+  const celdas = document.querySelectorAll('#mas-activas-contenido .inst-celda');
+  lista.forEach((inst, i) => {
+    const id = Number(inst.id);
+    const nombre = inst.nombre || 'Institución';
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      celdas[i].textContent = nombre;
+      return;
+    }
+    const enlace = document.createElement('a');
+    enlace.className = 'inst-nombre';
+    enlace.href = `index.html?institucion=${id}&vista=vigentes`;
+    enlace.textContent = nombre;
+    celdas[i].appendChild(enlace);
+  });
 }
 
 // Estado de error con botón "Reintentar". Si ya teníamos KPIs desde el caché,

@@ -2410,7 +2410,7 @@ function plazoDetalle(oferta) {
   const estadoOferta = getOfertaEstado(oferta);
   const dias = estadoOferta.dias;
   if (estadoOferta.key === 'closed') return { clase: 'status-closed', label: 'Convocatoria finalizada', icon: '✕', sub: 'El plazo de postulación ya terminó.' };
-  if (estadoOferta.key === 'closing_today') return { clase: 'status-closing-today', label: 'Cierra hoy', icon: '⏰', sub: 'Aún puedes postular durante hoy.' };
+  if (estadoOferta.key === 'closing_today') return { clase: 'status-closing-today', label: 'Cierra hoy', icon: '⏰', sub: 'Confirma la hora de cierre en las bases o en el aviso oficial.' };
   if (estadoOferta.key === 'upcoming') return { clase: 'status-upcoming', label: 'Próximamente', icon: 'ℹ', sub: 'La convocatoria aún no abre postulaciones.' };
   if (dias === null || dias === undefined) return { clase: 'status-active', label: 'Disponible', icon: '✓', sub: 'La institución no informó fecha de cierre.' };
   if (dias <= 5) return { clase: 'status-closing-today', label: `Cierra pronto · ${dias} ${dias === 1 ? 'día' : 'días'}`, icon: '⏰', sub: 'Revisa requisitos y postula con anticipación.' };
