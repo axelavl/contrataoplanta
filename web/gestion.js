@@ -713,6 +713,7 @@ async function loadAnalitica() {
   try {
     const d = await api(`/analitica?dias=${dias}&granularidad=${granularidad}&excluir_propias=${excluir}`);
     const interno = d.interno || {};
+    renderResultadosBusqueda(interno.busquedas || []);
     if (interno.disponible === false) {
       cards.innerHTML = `<div class="stat-card" style="grid-column:1/-1"><div class="label" style="color:var(--yellow)">Analítica no disponible</div><div class="sub">${esc(interno.warning || 'Aplica las migraciones de la base de datos para empezar a medir el tráfico.')}</div></div>`;
       ['an-paginas','an-referidos','an-eventos','an-ofertas'].forEach(id => {
@@ -742,6 +743,16 @@ async function loadAnalitica() {
   } catch (e) {
     cards.innerHTML = `<div class="stat-card" style="grid-column:1/-1"><div class="label" style="color:var(--red)">Error</div><div class="sub">${escAttr(e.message)}</div></div>`;
   }
+}
+
+function renderResultadosBusqueda(filas) {
+  const el = document.getElementById('an-resultados-busqueda');
+  if (!el) return;
+  const fmt = n => (Number(n) || 0).toLocaleString('es-CL');
+  el.innerHTML = filas.length ? filas.map(f => '<tr><td>' + esc(f.region) + '</td><td>' +
+    esc(f.familia) + '</td><td>' + fmt(f.intentos) + '</td><td>' + fmt(f.sin_resultados) +
+    '</td><td>' + fmt(f.clic_oficial) + '</td></tr>').join('') :
+    '<tr class="empty-row"><td colspan="5">Aún no hay búsquedas medidas en este período.</td></tr>';
 }
 
 function _pctCambio(actual, anterior) {

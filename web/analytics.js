@@ -112,6 +112,16 @@
   var dnt = (navigator.doNotTrack === '1' || window.doNotTrack === '1');
   if (!dnt) trackInterno(null, null);
 
+  // Medición propia: no envía texto libre, ID del aviso, referrer ni datos a Umami.
+  window.trackBusquedaMedida = function (evento, grupo) {
+    if (dnt || !grupo) return;
+    if (!['busqueda_con_resultados', 'busqueda_sin_resultados', 'busqueda_click_oficial'].includes(evento)) return;
+    var region = /^(?:0[1-9]|1[0-6])$/.test(grupo.region) ? grupo.region : 'sin-region';
+    var familia = ['salud', 'educacion', 'juridico', 'ingenieria', 'admin', 'psicosocial', 'finanzas', 'ti'].includes(grupo.familia)
+      ? grupo.familia : 'sin-clasificar';
+    enviarBeacon({ tipo: 'evento', evento: evento, path: '/_medicion/busqueda/' + region + '/' + familia });
+  };
+
   // ── Umami (solo si está configurado) ──
   var url = meta('umami-url');
   var websiteId = meta('umami-website-id');

@@ -47,7 +47,31 @@ EVENTOS_VALIDOS = {
     "ver_oferta", "click_postular", "click_bases", "suscribir_alerta",
     "buscar", "filtrar", "compartir", "ver_curso", "click_curso",
     "descargar_csv", "ver_institucion",
+    "busqueda_con_resultados", "busqueda_sin_resultados", "busqueda_click_oficial",
 }
+
+_EVENTOS_BUSQUEDA = {"busqueda_con_resultados", "busqueda_sin_resultados", "busqueda_click_oficial"}
+_REGIONES_BUSQUEDA = dict(zip(
+    (f"{i:02d}" for i in range(1, 17)),
+    ("Tarapacá", "Antofagasta", "Atacama", "Coquimbo", "Valparaíso", "O’Higgins",
+     "Maule", "Biobío", "La Araucanía", "Los Lagos", "Aysén", "Magallanes",
+     "Metropolitana", "Los Ríos", "Arica y Parinacota", "Ñuble"),
+))
+_REGIONES_BUSQUEDA["sin-region"] = "Sin región seleccionada"
+_FAMILIAS_BUSQUEDA = {
+    "salud": "Salud", "educacion": "Educación", "juridico": "Jurídico",
+    "ingenieria": "Ingeniería", "admin": "Administración y RR.HH.",
+    "psicosocial": "Psicosocial", "finanzas": "Finanzas", "ti": "Tecnología",
+    "sin-clasificar": "Sin clasificar",
+}
+
+def _grupo_busqueda(path: str | None) -> tuple[str, str] | None:
+    if not isinstance(path, str):
+        return None
+    m = re.fullmatch(r"/_medicion/busqueda/([a-z0-9-]{1,16})/([a-z-]{1,16})", path)
+    if not m or m[1] not in _REGIONES_BUSQUEDA or m[2] not in _FAMILIAS_BUSQUEDA:
+        return None
+    return m[1], m[2]
 
 #: Secciones/paths que normalizamos para no explotar la cardinalidad
 #: (las ofertas concretas se agrupan bajo `/oferta/:id`, etc.).
@@ -170,6 +194,11 @@ def registrar_evento(
             return False
     else:
         evento = None
+    metrica_busqueda = evento in _EVENTOS_BUSQUEDA
+    if metrica_busqueda and _grupo_busqueda(path) is None:
+        return False
+    if metrica_busqueda:
+        oferta_id = None
     try:
         oid = int(oferta_id) if oferta_id not in (None, "") else None
     except (TypeError, ValueError):
@@ -191,12 +220,12 @@ def registrar_evento(
                     normalizar_path(path),
                     (evento or None),
                     oid,
-                    host_de_referrer(referrer),
+                    None if metrica_busqueda else host_de_referrer(referrer),
                     clasificar_dispositivo(user_agent),
-                    sesion_anonima(user_agent, ip),
+                    None if metrica_busqueda else sesion_anonima(user_agent, ip),
                     excluida,
-                    pais_clean,
-                    ciudad_clean,
+                    None if metrica_busqueda else pais_clean,
+                    None if metrica_busqueda else ciudad_clean,
                 ],
             )
             conn.commit()
@@ -312,6 +341,29 @@ def resumen_interno(
             [dias],
         )
 
+        grupos_busqueda = execute_fetch_all(
+            f"""
+            SELECT path,
+                   COUNT(*) FILTER (WHERE evento IN ('busqueda_con_resultados', 'busqueda_sin_resultados')) AS intentos,
+                   COUNT(*) FILTER (WHERE evento = 'busqueda_sin_resultados') AS sin_resultados,
+                   COUNT(*) FILTER (WHERE evento = 'busqueda_click_oficial') AS clic_oficial
+            FROM web_eventos
+            WHERE tipo = 'evento' AND evento IN ('busqueda_con_resultados', 'busqueda_sin_resultados', 'busqueda_click_oficial')
+              AND ts >= NOW() - make_interval(days => %s) {filtro_excl}
+            GROUP BY path ORDER BY intentos DESC, path
+            """,
+            [dias],
+        )
+        busquedas = []
+        for fila in grupos_busqueda:
+            grupo = _grupo_busqueda(fila.get("path"))
+            if grupo and fila["intentos"]:
+                region, familia = grupo
+                busquedas.append({
+                    "region": _REGIONES_BUSQUEDA[region], "familia": _FAMILIAS_BUSQUEDA[familia],
+                    **{k: int(fila[k]) for k in ("intentos", "sin_resultados", "clic_oficial")},
+                })
+
         ofertas_top = execute_fetch_all(
             f"""
             SELECT w.oferta_id,
@@ -421,6 +473,7 @@ def resumen_interno(
             "eventos_top": eventos_top,
             "ofertas_top": ofertas_top,
             "embudo": embudo,
+            "busquedas": busquedas,
             "horas": horas,
             "dias_semana": dias_semana,
             "paises": paises,
