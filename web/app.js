@@ -743,98 +743,6 @@ function isValidHttpUrl(url) {
   }
 }
 
-function isIsoDate(iso) {
-  if (!iso || typeof iso !== 'string') return false;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
-  const d = new Date(`${iso}T00:00:00Z`);
-  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === iso;
-}
-
-function jsonLdScript(payload) {
-  return `<script type="application/ld+json">${JSON.stringify(payload).replace(/</g, '\\u003c')}<\/script>`;
-}
-
-function buildJobPostingJsonLd(oferta) {
-  const titulo = (oferta?.cargo || '').trim();
-  const institucion = (oferta?.institucion || '').trim();
-  const fechaValida = isIsoDate(oferta?.fecha_cierre) ? oferta.fecha_cierre : null;
-  const region = (oferta?.region || '').trim();
-  const ciudad = ciudadValida(oferta?.ciudad || '', institucion).trim();
-  const urlOficial = (oferta?.url_oferta || '').trim();
-
-  const errores = [];
-  if (!titulo) errores.push('cargo');
-  if (!institucion) errores.push('institucion');
-  if (!fechaValida) errores.push('fecha_cierre (YYYY-MM-DD)');
-  if (!region && !ciudad) errores.push('ubicacion');
-  if (!isValidHttpUrl(urlOficial)) errores.push('url_oferta');
-  if (errores.length) return { valido: false, markup: '', errores };
-
-  const location = {
-    "@type": "Place",
-    "address": {
-      "@type": "PostalAddress",
-      "addressCountry": "CL",
-      ...(ciudad ? { "addressLocality": ciudad } : {}),
-      ...(region ? { "addressRegion": region } : {})
-    }
-  };
-
-  const payload = {
-    "@context": "https://schema.org",
-    "@type": "JobPosting",
-    "title": titulo,
-    "hiringOrganization": {
-      "@type": "Organization",
-      "name": institucion
-    },
-    "jobLocation": [location],
-    "validThrough": `${fechaValida}T23:59:59-04:00`,
-    "datePosted": isIsoDate(oferta?.fecha_publicacion) ? oferta.fecha_publicacion : fechaValida,
-    "url": urlOficial
-  };
-
-  if (typeof oferta?.renta_bruta_min === 'number' && oferta.renta_bruta_min > 0) {
-    payload.baseSalary = {
-      "@type": "MonetaryAmount",
-      "currency": "CLP",
-      "value": {
-        "@type": "QuantitativeValue",
-        "value": oferta.renta_bruta_min,
-        "unitText": "MONTH"
-      }
-    };
-  }
-
-  if (oferta?.jornada) payload.workHours = oferta.jornada;
-  // Mapeo conservador al vocabulario schema.org (mismo criterio que el SSR
-  // en api/services/seo.py). Se normaliza por substring/categoría —no por
-  // clave exacta— porque el dato puede venir con calificativos o etiquetas
-  // combinadas ("Honorarios (suma alzada)", "Código del Trabajo (Reemplazo)").
-  // El sector público es jornada completa salvo honorarios/reemplazos: ante
-  // un tipo desconocido o vacío usamos FULL_TIME como default para no omitir
-  // employmentType (warning de Search Console).
-  const _tipo = (oferta?.tipo_contrato || '').toLowerCase();
-  const _jornada = (oferta?.jornada || '').toLowerCase();
-  let _esPartTime = ['part time', 'part-time', 'parcial', 'media jornada', 'por hora']
-    .some(s => _tipo.includes(s) || _jornada.includes(s));
-  // Jornadas con horas semanales numéricas ("22 hrs / semana"): bajo la
-  // jornada legal completa chilena (44 hrs) ⇒ part-time.
-  if (!_esPartTime) {
-    const _mh = _jornada.match(/(\d{1,2})\s*(?:hrs?\.?|horas?)\s*\/?\s*semanal?/);
-    if (_mh && +_mh[1] > 0 && +_mh[1] < 44) _esPartTime = true;
-  }
-  let _empType = 'FULL_TIME';
-  if (_tipo.includes('honorario')) _empType = 'CONTRACTOR';
-  else if (['reemplazo', 'suplencia', 'plazo fijo', 'plazo definido', 'transitori'].some(s => _tipo.includes(s))) _empType = 'TEMPORARY';
-  else if (_tipo.includes('practica') || _tipo.includes('práctica') || _tipo.includes('pasant')) _empType = 'INTERN';
-  else if (_esPartTime) _empType = 'PART_TIME';
-  payload.employmentType = _empType;
-  if (oferta?.descripcion) payload.description = oferta.descripcion;
-
-  return { valido: true, markup: jsonLdScript(payload), errores: [] };
-}
-
 // ── Validación de URL (http/https, parseable, no vacía) ───────────────────
 const esUrlValida = (typeof isValidHttpUrl === 'function')
   ? isValidHttpUrl
@@ -1627,10 +1535,6 @@ function renderCard(oferta) {
 
   const favs = leerFavoritos();
   const esFav = favs.some(f => f.id === oferta.id);
-  const jobPosting = buildJobPostingJsonLd(oferta);
-  if (!jobPosting.valido) {
-    console.debug('[SEO] JobPosting omitido en card por campos faltantes:', jobPosting.errores, oferta?.id);
-  }
 
   // Estructura obligatoria (spec §7):
   //   1. Institución  →  2. Cargo  →  3. Chips clave (contrato + región)
@@ -1718,7 +1622,6 @@ function renderCard(oferta) {
         <button class="cop-cmp-btn cop-cmp-btn--icon" type="button" data-action="toggle-comparar" data-stop-propagation="true" data-oferta-id="${Number(oferta.id) || 0}" title="Comparar oferta" aria-label="Comparar oferta">${CMP_SVG_SWAP}</button>
       </div>
     </div>
-    ${jobPosting.markup}
   </div>`;
 }
 
@@ -1790,10 +1693,6 @@ function renderRowCompacta(oferta) {
   const instLogo = getInstIcon(oferta);
   const favs  = leerFavoritos();
   const esFav = favs.some(f => f.id === oferta.id);
-  const jobPosting = buildJobPostingJsonLd(oferta);
-  if (!jobPosting.valido) {
-    console.debug('[SEO] JobPosting omitido en row por campos faltantes:', jobPosting.errores, oferta?.id);
-  }
   return `
   <div class="oferta-row${esFav ? ' favorita' : ''}${oferta.destacada ? ' destacada' : ''}" data-oferta-id="${oferta.id}" role="button" tabindex="0" aria-label="Ver detalle: ${escAttr(cargoDisplay)}">
     <div class="row-main">
@@ -1828,7 +1727,6 @@ function renderRowCompacta(oferta) {
         title="${esFav ? 'Quitar de favoritos' : 'Guardar como favorito'}"
       >${esFav ? '♥' : '♡'}</button>
     </div>
-    ${jobPosting.markup}
   </div>`;
 }
 
