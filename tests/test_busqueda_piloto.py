@@ -183,3 +183,86 @@ def test_controles_del_panel_son_html_validos():
     assert p.ids["an-dias"][1]["data-change"] == "analitica"
     assert p.ids["an-resultados-busqueda"][0] == "tbody"
     assert "14" in p.dias
+
+
+def test_botones_profesion_miden_la_busqueda_sin_cambiar_el_listado():
+    resultado = _node(r"""
+const {readFileSync} = require('node:fs');
+const vm = require('node:vm');
+const sent = [], requests = [];
+const window = {};
+const elements = new Map();
+const chips = {addEventListener: (type, action) => { if (type === 'click') chips.click = action; }};
+elements.set('chips-profesion', chips);
+elements.set('filtro-region', {options: [
+    {value: '', dataset: {}},
+    {value: 'Antofagasta', dataset: {codigo: '2'}},
+    {value: 'Atacama', dataset: {codigo: '3'}},
+], value: 'Atacama'});
+for (const id of ['count-num', 'count-sub', 'lista-ofertas']) elements.set(id, {});
+const estado = {pagina: 4, por_pagina: 10, orden: 'recientes', vista_listado: 'vigentes',
+    region: 'Antofagasta', comunas: [], tipos: []};
+const document = {querySelector: () => null, getElementById: id => elements.get(id)};
+const navigator = {sendBeacon: (_, blob) => { sent.push(blob.text()); return true; }};
+const context = vm.createContext({
+    window, document, navigator, Blob, URLSearchParams, estado,
+    location: {hostname: 'localhost', pathname: '/'},
+    fetchApi: url => new Promise(res => requests.push({url, res})),
+    getOfertaEstado: () => ({key: 'active'}), renderItem: () => '',
+    _nuevasBaseline() {}, renderEsqueletos() {}, renderPaginacion() {},
+    renderVacio() {}, renderVacioDestacadas() {}, renderError() {}, _marcarDescripcionesExpandibles() {},
+    clearTimeout() {}, _reintentoTimer: 0, _reintentoIntervalo: 0, _reintentosConsecutivos: 0,
+    _ofertasPorId: new Map(), isValidHttpUrl: s => typeof s === 'string' && s.startsWith('https://'),
+});
+for (const file of ['web/analytics.js', 'web/integracion/profesiones.js']) {
+    vm.runInContext(readFileSync(file, 'utf8'), context);
+}
+context.Profesiones = window.Profesiones;
+const app = readFileSync('web/app.js', 'utf8');
+function segment(start, end) {
+    const i = app.indexOf(start), j = app.indexOf(end, i);
+    if (i < 0 || j < 0) throw new Error('No se encontró la función que se prueba');
+    return app.slice(i, j);
+}
+vm.runInContext(segment('let _solicitudOfertas =', '// ── Estadísticas del sidebar') +
+    segment('function buscar(', '// Atajos de selección única') +
+    segment('function registrarClicPostular(', 'function _totalClicsSectores(') +
+    segment('function _initIntegracion(', '// Delegación: abrir la ficha') +
+    '\n_initIntegracion();', context);
+const aviso = {id: 7, url_oferta: 'https://ejemplo.cl/aviso'};
+async function tocar(familia, ofertas) {
+    const valor = chips.innerHTML.includes('data-fam="' + familia + '"');
+    if (!valor) throw new Error('El botón no existe');
+    chips.click({target: {closest: () => ({dataset: {fam: familia}})}});
+    const req = requests.at(-1);
+    req.res({ok: true, json: async () => ({total: ofertas.length, ofertas})});
+    await new Promise(setImmediate);
+}
+(async () => {
+    await tocar('salud', [aviso]);
+    context.registrarClicPostular(aviso, 'https://ejemplo.cl/bases.pdf');
+    context.registrarClicPostular(aviso, aviso.url_oferta);
+    context.registrarClicPostular(aviso, aviso.url_oferta);
+    await tocar('all', []);  // queda el filtro regional
+    estado.region = '';
+    await tocar('all', [aviso]);  // sin ningún criterio
+    context.registrarClicPostular(aviso, aviso.url_oferta);
+    estado.vista_listado = 'destacadas';
+    await tocar('salud', []);
+    console.log(JSON.stringify({
+        requests: requests.map(r => r.url),
+        events: (await Promise.all(sent)).map(JSON.parse).filter(e => e.evento?.startsWith('busqueda_')),
+    }));
+})().catch(e => { console.error(e); process.exitCode = 1; });
+""")
+    assert all("pagina=1&" in url for url in resultado["requests"])
+    assert "profesion=salud" in resultado["requests"][0]
+    assert "region=Antofagasta" in resultado["requests"][0]
+    assert "profesion=" not in resultado["requests"][1]
+    assert "region=Antofagasta" in resultado["requests"][1]
+    assert "destacadas=true" in resultado["requests"][3]
+    assert resultado["events"] == [
+        {"tipo": "evento", "evento": "busqueda_con_resultados", "path": "/_medicion/busqueda/02/salud"},
+        {"tipo": "evento", "evento": "busqueda_click_oficial", "path": "/_medicion/busqueda/02/salud"},
+        {"tipo": "evento", "evento": "busqueda_sin_resultados", "path": "/_medicion/busqueda/02/sin-clasificar"},
+    ]

@@ -3913,12 +3913,20 @@ function buscar() {
       renta_min: estado.renta_min || null,
     });
   }
-  const codigo = document.getElementById('filtro-region')?.selectedOptions?.[0]?.dataset.codigo;
+  cargarOfertas({ medicion: _contextoMedicionBusqueda() });
+}
+
+function _contextoMedicionBusqueda() {
+  if (estado.vista_listado !== 'vigentes' || !(estado.q || estado.region || estado.profesion
+      || estado.sector || estado.nivel || estado.renta_min || estado.renta_max || estado.comunas?.length)) {
+    return null;
+  }
+  // Leer la región que usa el listado, no una selección pendiente del formulario.
+  const opciones = document.getElementById('filtro-region')?.options || [];
+  const codigo = Array.from(opciones).find(opcion => opcion.value === estado.region)?.dataset.codigo;
   const region = codigo ? String(codigo).padStart(2, '0') : 'sin-region';
   const familia = estado.profesion || window.Profesiones?.detectar(estado.q) || 'sin-clasificar';
-  const hayCriterio = Boolean(estado.q || estado.region || estado.profesion || estado.sector
-    || estado.nivel || estado.renta_min || estado.renta_max || estado.comunas?.length);
-  cargarOfertas({ medicion: hayCriterio ? { region, familia } : null });
+  return { region, familia };
 }
 
 // Atajos de selección única: activar uno desactiva los demás (no se combinan).
@@ -5326,7 +5334,7 @@ function _initIntegracion() {
       onSelect: (fam) => {
         estado.profesion = fam || '';
         estado.pagina = 1;
-        cargarOfertas();
+        cargarOfertas({ medicion: _contextoMedicionBusqueda() });
       },
     });
   }
