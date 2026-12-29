@@ -145,7 +145,7 @@ def test_cierre_no_confunde_vigencia_de_contrato_con_plazo():
     # _cierre_envio no debe devolver el 31/12 (contexto de contrato).
     assert M._cierre_envio(texto) is None
     # La resolución global prefiere el rango de recepción → 07 de julio.
-    assert (M._cierre_rango(texto) or M._cierre_envio(texto)) == date(2026, 7, 7)
+    assert (M._cierre_rango(texto, hoy=date(2026, 7, 1)) or M._cierre_envio(texto)) == date(2026, 7, 7)
 
 
 def test_cierre_envio_sigue_tomando_plazo_real():
