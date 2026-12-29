@@ -977,7 +977,7 @@
 
           <hr style="margin:18px 0;border:none;border-top:1px solid var(--border,#e5e5e5)">
           <h4 style="margin:0 0 4px">Publicidad (Google AdSense)</h4>
-          <p class="text-muted" style="margin:0 0 12px;font-size:13px">Pega tu ID de editor y los slot id de tus unidades, y activa el interruptor. Los anuncios aparecen donde ya hay espacios reservados (resultados, sidebar y dentro del contenido). Si lo dejas apagado, no se carga ningún script de Google.</p>
+          <p class="text-muted" style="margin:0 0 12px;font-size:13px">Pega tu ID de editor y los slot id de tus unidades, y activa el interruptor. Los anuncios aparecen donde ya hay espacios reservados (resultados, sidebar y dentro del contenido). Si lo dejas apagado, el sitio no carga el script de AdSense en visitas nuevas. Si no hay configuración guardada, se muestran los valores del archivo de configuración.</p>
           <div class="form-group" style="display:flex;align-items:center;gap:10px">
             <label style="margin:0;white-space:nowrap">Anuncios activos</label>
             <input id="cfg-ads-enabled" type="checkbox">
@@ -1348,6 +1348,7 @@
 
 <div id="toast"></div>
 
-<script src="/gestion.js?v=20260714" defer></script>
+<script src="/ads-config.js" defer></script>
+<script src="/gestion.js?v=20261229" defer></script>
 </body>
 </html>
