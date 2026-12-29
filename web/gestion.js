@@ -2744,8 +2744,9 @@ async function loadConfig() {
     document.getElementById('cfg-alertas').checked       = c.alertas_activas==='true';
     document.getElementById('cfg-footer-extra').value    = c.footer_extra||'';
     // AdSense (gestionable desde aquí)
-    const _ae=document.getElementById('cfg-ads-enabled'); if(_ae) _ae.checked = (c.ads_enabled==='1'||c.ads_enabled==='true');
-    const _ac=document.getElementById('cfg-ads-client'); if(_ac) _ac.value = c.ads_client||'';
+    const _adsBase = window.ADS_CONFIG || {};
+    const _ae=document.getElementById('cfg-ads-enabled'); if(_ae) _ae.checked = c.ads_enabled == null ? !!_adsBase.enabled : (c.ads_enabled==='1'||c.ads_enabled==='true'||c.ads_enabled===true);
+    const _ac=document.getElementById('cfg-ads-client'); if(_ac) _ac.value = c.ads_client||_adsBase.client||'';
     const _ar=document.getElementById('cfg-ads-resultados'); if(_ar) _ar.value = c.ads_slot_resultados||'';
     const _as=document.getElementById('cfg-ads-sidebar'); if(_as) _as.value = c.ads_slot_sidebar||'';
     const _aco=document.getElementById('cfg-ads-contenido'); if(_aco) _aco.value = c.ads_slot_contenido||'';
