@@ -67,6 +67,28 @@ def test_sin_proveedor_no_registra_alta(alta, monkeypatch):
     assert calls == [("rate",)]
 
 
+def test_proveedor_legacy_si_falta_clave_primaria(alta, monkeypatch):
+    calls, _ = alta
+    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    monkeypatch.setenv("EMAIL_API_KEY", "legacy-key")
+    response = public.crear_alerta(None, public.AlertaPayload(email="test@example.invalid"))
+    assert response["verificada"] is False
+    assert calls[-1] == ("send",)
+
+
+@pytest.mark.parametrize("primary", ["", "   "])
+def test_clave_primaria_vacia_no_activa_fallback_silencioso(alta, monkeypatch, primary):
+    # El proveedor existente solo usa EMAIL_API_KEY cuando RESEND_API_KEY
+    # no existe. No prometemos confirmar con una clave primaria vacía.
+    calls, _ = alta
+    monkeypatch.setenv("RESEND_API_KEY", primary)
+    monkeypatch.setenv("EMAIL_API_KEY", "legacy-key")
+    with pytest.raises(HTTPException) as exc:
+        public.crear_alerta(None, public.AlertaPayload(email="test@example.invalid"))
+    assert exc.value.status_code == 503
+    assert calls == [("rate",)]
+
+
 def test_alertas_encendidas_exigen_confirmacion(alta):
     calls, _ = alta
     response = public.crear_alerta(None, public.AlertaPayload(email="test@example.invalid"))
