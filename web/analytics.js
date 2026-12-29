@@ -28,6 +28,14 @@
   if (window.__analyticsBooted) return;
   window.__analyticsBooted = true;
 
+  // Respeta DNT antes de cualquier llamada, incluida la carga de Umami.
+  var dnt = (navigator.doNotTrack === '1' || window.doNotTrack === '1' || navigator.doNotTrack === 'yes');
+  if (dnt) {
+    window.track = function () {};
+    window.trackBusquedaMedida = function () {};
+    return;
+  }
+
   function meta(name) {
     var el = document.querySelector('meta[name="' + name + '"]');
     return el ? (el.getAttribute('content') || '').trim() : '';
@@ -108,13 +116,11 @@
   };
 
   // ── Vista de página inicial (analítica propia, siempre) ──
-  // Respeta Do Not Track: si el usuario lo activó, no registramos nada.
-  var dnt = (navigator.doNotTrack === '1' || window.doNotTrack === '1');
-  if (!dnt) trackInterno(null, null);
+  trackInterno(null, null);
 
   // Medición propia: no envía texto libre, ID del aviso, referrer ni datos a Umami.
   window.trackBusquedaMedida = function (evento, grupo) {
-    if (dnt || !grupo) return;
+    if (!grupo) return;
     if (!['busqueda_con_resultados', 'busqueda_sin_resultados', 'busqueda_click_oficial'].includes(evento)) return;
     var region = /^(?:0[1-9]|1[0-6])$/.test(grupo.region) ? grupo.region : 'sin-region';
     var familia = ['salud', 'educacion', 'juridico', 'ingenieria', 'admin', 'psicosocial', 'finanzas', 'ti'].includes(grupo.familia)
