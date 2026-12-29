@@ -30,6 +30,11 @@ dentro de la institución (los id_externo difieren entre portales).
 Uso:
     python scrapers/aira_integra.py --dry-run --verbose
     python scrapers/aira_integra.py --dry-run --sin-internos --export salida
+    python scrapers/aira_integra.py --dry-run --diagnostico --delay 0
+
+El último comando requiere una conexión a BD y emite JSON con IDs de candidatos
+a revisión. No guarda ofertas, no cierra, no registra la corrida en BD. Una
+ausencia en el listado público no equivale por sí sola a cierre de una oferta.
 """
 
 from __future__ import annotations
@@ -41,7 +46,7 @@ import logging
 import re
 import sys
 import time
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
@@ -57,13 +62,21 @@ except ImportError:
 
 # ── Integración con el proyecto (con fallback standalone) ───────────────────
 sys.path.insert(0, str(Path(__file__).parent.parent))
+from scrapers.aira_reconciliation import (
+    ACTIVE_INTEGRA_SQL,
+    AIRA_BOARDS,
+    BoardSnapshot,
+    compare_active_rows,
+    failed_snapshot,
+    parse_board_snapshot,
+    snapshot_report,
+)
 try:
     from config import config
     from db.database import (
         SessionLocal,
         generar_id_estable,
         limpiar_texto,
-        marcar_ofertas_cerradas,
         normalizar_area,
         normalizar_region,
         registrar_log,
@@ -96,9 +109,6 @@ except ImportError:
 
     def normalizar_region(r: str) -> str | None:  # type: ignore[misc]
         return (r or "").strip() or None
-
-    def marcar_ofertas_cerradas(*a: Any, **k: Any) -> int:  # type: ignore[misc]
-        return 0
 
     def registrar_log(*a: Any, **k: Any) -> None:  # type: ignore[misc]
         return None
@@ -133,11 +143,7 @@ FUENTE = {
     "url_empleo": "https://trabajaconnosotros.integra.cl/",
 }
 
-BOARDS = (
-    "jardines_infantiles_integra",
-    "oficinas_regionales_integra",
-    "casa_central_integra",
-)
+BOARDS = AIRA_BOARDS
 BASE_AIRA = "https://jobs.airavirtual.com"
 FEED_URL = "https://gcs-storage.airavirtual.com/public/feeds/aira_{tenant}.json"
 HTTP_TIMEOUT = 25
@@ -332,15 +338,15 @@ def construir_oferta_feed(o: dict[str, Any], board: str) -> dict:
     }
 
 
-def _feed_board(session: requests.Session, board: str) -> list[dict] | None:
-    """Ofertas del feed JSON del tablero (None si el feed no responde)."""
+def _feed_board(session: requests.Session, board: str) -> BoardSnapshot:
+    """El 200 con esquema inválido no equivale a un tablero vacío."""
     try:
         r = session.get(FEED_URL.format(tenant=board), timeout=HTTP_TIMEOUT)
         if r.status_code != 200:
-            return None
-        return list(r.json().get("offers") or [])
-    except (requests.RequestException, ValueError):
-        return None
+            return failed_snapshot(board, f"http_{r.status_code}")
+        return parse_board_snapshot(board, r.json())
+    except (requests.RequestException, ValueError) as exc:
+        return failed_snapshot(board, type(exc).__name__)
 
 
 def _render_board_playwright(board: str) -> list[dict[str, Any]]:
@@ -367,19 +373,27 @@ def _render_board_playwright(board: str) -> list[dict[str, Any]]:
 
 # ── Recolección (feed JSON primario, Playwright como fallback) ──────────────
 def recolectar(max_results: int | None, delay: float,
-               sin_internos: bool) -> list[dict]:
+               sin_internos: bool, *,
+               snapshots: list[BoardSnapshot] | None = None) -> list[dict]:
+    """Recoge ofertas; los metadatos del feed preservan evidencia de integridad."""
     session = requests.Session()
     session.headers["User-Agent"] = config.USER_AGENTS[0]
     ofertas: list[dict] = []
     vistos: set[str] = set()
 
     for board in BOARDS:
-        crudas = _feed_board(session, board)
-        if crudas is not None:
-            logger.info("  %s (feed): %d ofertas", board, len(crudas))
-            lote = [construir_oferta_feed(o, board) for o in crudas]
+        snapshot = _feed_board(session, board)
+        if snapshots is not None:
+            snapshots.append(snapshot)
+        # Un feed parcialmente válido conserva sus altas, pero NUNCA es
+        # evidencia de ausencia. Si no hay ninguna fila utilizable, fallback.
+        if snapshot.error is None or snapshot.offers:
+            logger.info("  %s (feed): %d ofertas, error=%s", board,
+                        len(snapshot.offers), snapshot.error)
+            lote = [construir_oferta_feed(o, board) for o in snapshot.offers]
         else:
-            logger.warning("  Feed de %s no disponible; intentando render", board)
+            logger.warning("  Feed de %s no disponible (%s); intentando render",
+                           board, snapshot.error)
             lote = [construir_oferta(it)
                     for it in _render_board_playwright(board)]
             logger.info("  %s (render): %d ofertas", board, len(lote))
@@ -424,9 +438,19 @@ def _exportar(ofertas: list[dict], prefijo: str) -> None:
     logger.info("Exportado: %s.json / %s.csv (%d ofertas)", prefijo, prefijo, len(ser))
 
 
+def _diagnosticar_db(db, report: dict[str, Any]) -> dict[str, Any]:
+    """Consulta sólo las filas activas de Integra, incluidas las legacy."""
+    from sqlalchemy import text
+    rows = db.execute(text(ACTIVE_INTEGRA_SQL),
+                      {"iid": int(FUENTE["id"])}).mappings()
+    return compare_active_rows(rows, report)
+
+
 def ejecutar(dry_run=False, verbose=False, max_results=None,
              delay=DELAY_DEFAULT, sin_internos=False,
-             export=None) -> dict[str, Any]:
+             export=None, diagnostico=False) -> dict[str, Any]:
+    if diagnostico and not dry_run:
+        raise ValueError("El diagnóstico explícito requiere dry_run=True")
     inicio = time.time()
     logger.info("=" * 60)
     logger.info("INICIO - Scraper Integra/Aira%s", " (standalone)" if STANDALONE else "")
@@ -439,16 +463,15 @@ def ejecutar(dry_run=False, verbose=False, max_results=None,
              "encontradas": 0}
     fuente_id = int(FUENTE["id"])
     db = SessionLocal() if (SessionLocal and not dry_run) else None
-    urls_activas: list[str] = []
     ofertas: list[dict] = []
+    snapshots: list[BoardSnapshot] = []
 
     try:
-        ofertas = recolectar(max_results, delay, sin_internos)
+        ofertas = recolectar(max_results, delay, sin_internos, snapshots=snapshots)
         stats["encontradas"] = len(ofertas)
         logger.info("  → %d ofertas", len(ofertas))
         for datos in ofertas:
-            urls_activas.append(datos["url_original"])
-            if verbose or dry_run:
+            if not diagnostico and (verbose or dry_run):
                 print(f"  [INTEGRA-A] {datos['cargo'][:50]:50} | "
                       f"{(datos['region'] or '')[:20]:20} | {datos['tipo_cargo'][:16]:16}")
                 if verbose:
@@ -465,9 +488,46 @@ def ejecutar(dry_run=False, verbose=False, max_results=None,
                 stats["errores"] += 1
                 db.rollback()
                 logger.exception("  Error upsert: %s", exc)
-        if db is not None and urls_activas:
-            stats["cerradas"] = marcar_ofertas_cerradas(db, fuente_id,
-                                                        sorted(urls_activas))
+        # No cerrar por ausencia de forma automática. Un fallback, respuesta
+        # incompleta o antigua, o desfase de los tableros puede simular cierres.
+        # Incluso el snapshot confiable sólo produce candidatos a revisión.
+        report = snapshot_report(
+            snapshots, now=datetime.now(timezone.utc),
+            filtered=(max_results is not None or sin_internos),
+            fallback=any(s.error and not s.offers for s in snapshots),
+        )
+        stats["reconciliacion"] = {
+            k: v for k, v in report.items() if k != "keys"
+        }
+        stats["reconciliacion"]["cierre_automatico"] = False
+        # En el flujo normal sólo se lee tras las altas. El modo explícito
+        # --dry-run --diagnostico no llama upsert ni registrar_log.
+        consulta = db
+        if diagnostico:
+            if SessionLocal is None:
+                raise RuntimeError("El diagnóstico requiere acceso de lectura a BD")
+            consulta = SessionLocal()
+        try:
+            if consulta is not None:
+                # La lectura no debe fallar por una transacción previa abortada.
+                consulta.rollback()
+                stats["reconciliacion"].update(_diagnosticar_db(consulta, report))
+        except Exception:
+            if consulta is not None:
+                consulta.rollback()
+            stats["errores"] += 1
+            stats["reconciliacion"]["error_consulta"] = True
+            logger.exception("No se pudo generar diagnóstico de ausentes Aira")
+        finally:
+            if diagnostico and consulta is not None:
+                consulta.rollback()
+                consulta.close()
+        if report["bloqueos"]:
+            logger.warning("Conciliación no confiable para revisión: %s; %s",
+                           report["bloqueos"], report["incidencias"])
+        logger.info("Conciliación Aira (sin cierre): %s",
+                    {k: v for k, v in stats["reconciliacion"].items()
+                     if not k.endswith("_ids")})
     except Exception as exc:
         if db is not None:
             db.rollback()
@@ -513,6 +573,15 @@ if __name__ == "__main__":
     p.add_argument("--sin-internos", action="store_true",
                    help="Excluir 'Concurso Interno' (movilidad de funcionarios)")
     p.add_argument("--export", default=None, metavar="PREFIJO")
+    p.add_argument("--diagnostico", action="store_true",
+                   help="Comparar con las filas activas (sólo lectura, requiere --dry-run)")
     a = p.parse_args()
-    ejecutar(dry_run=a.dry_run, verbose=a.verbose, max_results=a.max,
-             delay=a.delay, sin_internos=a.sin_internos, export=a.export)
+    if a.diagnostico and not a.dry_run:
+        p.error("--diagnostico requiere --dry-run")
+    resultado = ejecutar(dry_run=a.dry_run, verbose=a.verbose, max_results=a.max,
+                        delay=a.delay, sin_internos=a.sin_internos, export=a.export,
+                        diagnostico=a.diagnostico)
+    if a.diagnostico:
+        print(json.dumps(resultado, ensure_ascii=False, indent=2))
+        if resultado.get("errores"):
+            sys.exit(1)
