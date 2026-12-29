@@ -53,7 +53,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import io
 import json
 import logging
 import os
@@ -68,11 +67,6 @@ from urllib.parse import unquote, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
-
-try:
-    from pypdf import PdfReader
-except ImportError:
-    PdfReader = None  # type: ignore[assignment]
 
 # ── Integración con el proyecto (con fallback standalone) ───────────────────
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -251,7 +245,9 @@ FUENTES: list[dict[str, Any]] = [
     {"clave": "villalemana", "id": 363, "nombre": "Municipalidad de Villa Alemana",
      "region": "Valparaíso", "ciudad": "Villa Alemana", "modo": "enlaces_detalle",
      "url": "https://munivillalemana.gob.cl/ofertas-de-empleos/",
-     "detalle_re": r"/ofertas-de-empleos/(?!$)[^/\"']+/?$"},
+     "detalle_re": r"/ofertas-de-empleos/(?!$)[^/\"']+/?$",
+     # Bolsa OMIL también con empleadores privados; la bolsa no es empleador.
+     "requiere_empleador_municipal": True},
     {"clave": "valdivia", "id": 580, "nombre": "Municipalidad de Valdivia",
      "region": "Los Ríos", "ciudad": "Valdivia", "modo": "pdf_links",
      "url": "https://munivaldivia.cl/trabaja-con-nosotros/",
@@ -619,13 +615,13 @@ def _cargo_desde_filename(href: str) -> str:
 
 
 def _pdf_texto(contenido: bytes) -> str:
-    if PdfReader is None or contenido[:5] != b"%PDF-":
+    # Producción instala pdfplumber, no pypdf. Reusar el lector compartido
+    # con ambos motores; limitar el costo y no iniciar OCR en este modo.
+    if contenido[:5] != b"%PDF-":
         return ""
-    try:
-        return "\n".join((p.extract_text() or "")
-                         for p in PdfReader(io.BytesIO(contenido)).pages)
-    except Exception:
-        return ""
+    from scrapers.bases_pdf import leer_pdf
+    texto, metodo = leer_pdf(contenido, allow_ocr=False, max_paginas=24)
+    return texto if metodo == "texto" else ""
 
 
 # ── Modos de extracción ──────────────────────────────────────────────────────
@@ -639,22 +635,31 @@ def _extraer_de_pdf(session, url_pdf, fuente, delay):
     rp = _get(session, url_pdf)
     if rp is None:
         return {}
-    t = limpiar_texto(_pdf_texto(rp.content))
-    if not t:
+    texto = _pdf_texto(rp.content)
+    if not texto.strip():
+        logger.info("  PDF sin capa de texto utilizable: %s", url_pdf)
         return {}
+    from scrapers.municipios_pdf import extraer_cargo, extraer_fechas
+    t = limpiar_texto(texto)
     d: dict[str, Any] = {"texto_pdf": t[:1800]}
+    d.update(extraer_fechas(texto))
+    cargo = extraer_cargo(texto)
+    if cargo.get("cargo") and _cargo_util(str(cargo["cargo"])):
+        d.update(cargo)
+    if not d.get("fecha_cierre"):
+        logger.info("  PDF sin cierre explícito inequívoco: %s", url_pdf)
     if m := re.search(r"Requisitos[^:]{0,25}:?\s*(.{30,1500})", t, re.I):
         bloque = m.group(1)
         c = re.search(r"(Funciones|Competencias|Postulaci|Proceso de selec|Etapas)",
                       bloque, re.I)
         d["requisitos"] = limpiar_texto(bloque[: c.start()] if c else bloque)[:2000]
-    # Cierre: "hasta el …" o rango "02 al 07 de julio" dentro de las bases.
-    if cierre := (_cierre_envio(t) or _cierre_rango(t)):
-        d["fecha_cierre"] = cierre
     d["tipo"] = _tipo(t)
-    if m := re.search(r"(Renta|Remuneraci[oó]n|Sueldo|Grado)[^.\n]{0,60}"
-                      r"\$?\s*[\d.]{4,12}", t, re.I):
-        d["renta_texto"] = limpiar_texto(m.group(0))[:120]
+    # Un grado EUS o un año no es remuneración.
+    if m := re.search(
+        r"(?:renta|remuneraci[oó]n|sueldo)\s*(?:bruta?|l[ií]quida?|mensual)?"
+        r"\s*:?\s*\$\s*\d[\d.]{3,15}", t, re.I
+    ):
+        d["renta_texto"] = limpiar_texto(m.group(0)).rstrip(".")
     # Correos de postulación citados en las bases.
     if correos := _emails_postulacion(t):
         d["email_postulacion"] = correos
@@ -695,16 +700,19 @@ def extraer_pdf_links(html, fuente, session, delay):
 
     items = []
     for url_pdf, anchor in mejor.items():
-        cargo = (_cargo_desde_filename(url_pdf)
-                 if fuente.get("cargo_desde_archivo") or generico(anchor) else anchor)
-        cargo = limpiar_texto(re.sub(
-            r"^(aviso|bases?|concurso|llamado a?|perfil|vr)\s+", "", cargo, flags=re.I))
-        if not cargo or len(cargo) < 4:
+        extra = _extraer_de_pdf(session, url_pdf, fuente, delay)
+        # Priorizar el cargo que declara el propio documento.
+        cargo = extra.pop("cargo", None)
+        if not cargo:
+            cargo = (_cargo_desde_filename(url_pdf)
+                     if fuente.get("cargo_desde_archivo") or generico(anchor) else anchor)
+            cargo = limpiar_texto(re.sub(
+                r"^(aviso|bases?|concurso|llamado a?|perfil|vr)\s+", "", cargo, flags=re.I))
+        if not _cargo_util(cargo):
             continue
         if re.match(r"(requisitos|c[óo]mo postular|informaci|documentos|"
                     r"antecedentes|proceso|etapas|importante)\b", cargo, re.I):
-            continue  # anexo genérico, no un cargo
-        extra = _extraer_de_pdf(session, url_pdf, fuente, delay)
+            continue
         items.append({"cargo": cargo[:500], "url": url_pdf, **extra})
     return items
 
@@ -1093,10 +1101,43 @@ def extraer_headings(html, fuente):
 # parámetro (facebook sharer, twitter/x intent, whatsapp, linkedin, mail…). El
 # detalle_re matcheaba esa URL embebida y el scraper terminaba pidiendo el share
 # (HTTP 400) en vez de la ficha. Se descartan por host/patrón.
+# Nunca confundir una URL municipal embebida en el query de una red social
+# con el path de un proceso del sitio municipal.
 _URL_COMPARTIR_RE = re.compile(
-    r"(facebook\.com/sharer|/sharer\.php|twitter\.com/(?:share|intent)|x\.com/intent|"
+    r"(facebook\.com/sharer|/sharer\.php|(?:twitter|x)\.com/(?:share|intent|home)|"
     r"/intent/tweet|wa\.me/|api\.whatsapp\.com|whatsapp\.com/send|linkedin\.com/share|"
     r"t\.me/share|mailto:|pinterest\.com/pin|telegram\.me)", re.I)
+_CARGO_GENERICO = re.compile(
+    r"^(?:comunidad(?:\s+.+)?|gu[ií]a de tr[aá]mites|lo que est[aá] pasando ahora\s*\.?|"
+    r"postula(?:\s+.+)?|ofertas?\s+(?:laborales|de empleos?)|inicio|men[uú]|"
+    r"ver(?:\s+.+)?|descargar(?:\s+.+)?|aqu[ií]|compartir|bases?|pdf|"
+    r"proceso de selecci[oó]n|concurso p[uú]blico)\s*[.:]?$", re.I)
+
+
+def _cargo_util(cargo):
+    return bool(cargo and 3 <= len(cargo) <= 95 and not _CARGO_GENERICO.fullmatch(cargo))
+
+
+def _detalle_permitido(url, fuente, patron):
+    if not url or _URL_COMPARTIR_RE.search(url):
+        return False
+    p = urlparse(url)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        return False
+    host = p.hostname.lower().removeprefix("www.")
+    esperado = (urlparse(fuente["url"]).hostname or "").lower().removeprefix("www.")
+    # Drive está permitido solo en fuentes con patrón explícito para ello.
+    if host == "drive.google.com":
+        return bool(patron.search(host))
+    return host == esperado and bool(patron.search(p.path))
+
+
+def _empleador_municipal(texto):
+    # La mención del municipio en el menú o el contacto OMIL no demuestra
+    # que sea el empleador. Exigir identificación explícita.
+    return bool(re.search(
+        r"(?:empleador|instituci[oó]n contratante)\s*:\s*(?:ilustre\s+)?"
+        r"municipalidad\s+de\s+villa\s+alemana\b", texto, re.I))
 
 
 def extraer_enlaces_detalle(html, fuente, session, delay):
@@ -1106,37 +1147,53 @@ def extraer_enlaces_detalle(html, fuente, session, delay):
     vistos = set()
     for a in soup.find_all("a", href=True):
         href = a["href"]
-        if _URL_COMPARTIR_RE.search(href):
-            continue  # botón de compartir, no la ficha
-        if patron.search(href):
-            url = urljoin(fuente["url"], href)
+        url = urljoin(fuente["url"], href)
+        if _detalle_permitido(url, fuente, patron):
             if url not in vistos and url.rstrip("/") != fuente["url"].rstrip("/"):
                 vistos.add(url)
                 urls.append((url, limpiar_texto(a.get_text(" ", strip=True))))
     items = []
     for url, titulo in urls:
-        if ".pdf" in url.lower() or "drive.google" in url:
-            # bases directas: el "detalle" es el documento
-            items.append({"cargo": (titulo or "Concurso público")[:500],
-                          "url": url, "tipo": "Concurso Público Municipal"})
+        if ".pdf" in urlparse(url).path.lower() or urlparse(url).hostname == "drive.google.com":
+            if not fuente.get("requiere_empleador_municipal"):
+                items.append({"cargo": (titulo or "Concurso público")[:500],
+                              "url": url, "tipo": "Concurso Público Municipal"})
             continue
         time.sleep(delay)
         rd = _get(session, url)
         if rd is None:
-            items.append({"cargo": titulo[:500] or "Proceso de selección",
-                          "url": url})
+            if _cargo_util(_limpiar_cargo(titulo)) and not fuente.get("requiere_empleador_municipal"):
+                items.append({"cargo": _limpiar_cargo(titulo), "url": url})
+            continue
+        # No interpretar redirecciones al índice/otro host como una ficha.
+        if not _detalle_permitido(getattr(rd, "url", url), fuente, patron):
             continue
         s2 = BeautifulSoup(rd.text, "html.parser")
         main = s2.select_one("main, .entry-content, article") or s2.body
+        if main:
+            for elemento in main.select("nav, header, footer, aside, [role=navigation]"):
+                elemento.decompose()
         # Texto COMPLETO del detalle para resolver cierre/correos aunque estén al
         # final del aviso; la descripción se recorta aparte a 1800.
         texto_full = limpiar_texto(main.get_text(" ", strip=True)) if main else ""
         bloque = texto_full[:1800]
-        # El título de la página suele ser más completo que el anchor del listado
-        # ("Oferta laboral para proveer el cargo de …"). Preferimos el h1.
-        h1 = s2.find(["h1", "h2"])
-        cargo_bruto = (limpiar_texto(h1.get_text(" ", strip=True)) if h1 else "") or titulo
-        cargo = _limpiar_cargo(cargo_bruto) or _limpiar_cargo(titulo) or "Proceso de selección"
+        # h1 de contenido antes de h2 del menú/boilerplate.
+        candidatos = []
+        if main:
+            for tag in ("h1", "h2"):
+                candidatos.extend(_limpiar_cargo(h.get_text(" ", strip=True))
+                                  for h in main.find_all(tag))
+        candidatos.extend(
+            _limpiar_cargo(h.get_text(" ", strip=True)) for h in s2.find_all("h1")
+            if not h.find_parent(["nav", "header", "footer", "aside"])
+        )
+        candidatos.append(_limpiar_cargo(titulo))
+        cargo = next((c for c in candidatos if _cargo_util(c)), None)
+        if fuente.get("requiere_empleador_municipal") and not _empleador_municipal(texto_full):
+            logger.info("  OMIL omitida: empleador municipal no acreditado (%s)", url)
+            continue
+        if not cargo:
+            continue
         url_bases = _bases_pdf(s2, url)
         # Cuando la página de detalle enlaza el PDF de bases y la fuente lo marca
         # con texto (Independencia), el aviso REAL vive en el PDF: lo parseamos
@@ -1149,8 +1206,10 @@ def extraer_enlaces_detalle(html, fuente, session, delay):
         # Cierre: el rango de RECEPCIÓN de antecedentes ("02 al 07 de julio") es
         # el plazo real y tiene prioridad sobre un "hasta el …" suelto, que puede
         # ser la vigencia del contrato (Cerro Navia: "hasta el 31 de diciembre").
-        cierre = (_cierre_rango(texto_full) or _cierre_envio(texto_full)
-                  or pdf.get("fecha_cierre"))
+        cierre = (pdf.get("fecha_cierre") or _cierre_rango(texto_full)
+                  or _cierre_envio(texto_full))
+        if _cargo_util(pdf.get("cargo")):
+            cargo = pdf["cargo"]
         correo = _emails_postulacion(texto_full) or pdf.get("email_postulacion")
         # Renta: la de las bases PDF si existe; si no, la publicada en el HTML.
         renta_texto = pdf.get("renta_texto")
@@ -1158,7 +1217,10 @@ def extraer_enlaces_detalle(html, fuente, session, delay):
         if not renta_texto:
             renta_texto, renta_min, renta_max = _renta_html(texto_full)
         items.append({"cargo": cargo[:500], "url": url,
-                      "bloque": bloque, "fecha_cierre": cierre,
+                      "bloque": bloque, "texto_pdf": pdf.get("texto_pdf"),
+                      "fecha_cierre": cierre, "fecha_inicio": pdf.get("fecha_inicio"),
+                      "fecha_publicacion": pdf.get("fecha_publicacion"),
+                      "numero_vacantes": pdf.get("numero_vacantes"),
                       "tipo": pdf.get("tipo") or _tipo(texto_full),
                       "requisitos": pdf.get("requisitos"),
                       "renta_texto": renta_texto,
@@ -1195,6 +1257,8 @@ def construir_oferta(item, fuente):
         # extraía y se descartaba (construir sólo leía "bloque"); ahora lo usamos
         # como descripción para que el enriquecimiento vea requisitos/renta/cierre.
         desc_partes.append(item["texto_pdf"][:1200])
+    if isinstance(item.get("fecha_inicio"), date):
+        desc_partes.append(f"Inicio de postulaciones: {item['fecha_inicio'].isoformat()}")
     if item.get("renta_texto"):
         desc_partes.append(item["renta_texto"])
     if item["url"].lower().endswith(".pdf"):
@@ -1220,7 +1284,8 @@ def construir_oferta(item, fuente):
         "renta_bruta_max": item.get("renta_bruta_max"),
         "renta_texto": item.get("renta_texto"),
         "numero_vacantes": item.get("numero_vacantes"),
-        "fecha_publicacion": date.today(),
+        # No convertir cada captura del PDF en una publicación nueva.
+        "fecha_publicacion": item.get("fecha_publicacion"),
         "fecha_cierre": item.get("fecha_cierre"),
         "requisitos_texto": item.get("requisitos"),
         "url_bases": item["url"] if item["url"].lower().endswith(".pdf") else item.get("url_bases"),
@@ -1377,7 +1442,7 @@ def _filtrar_items(items, fuente, session, delay, incluir_cerrados):
         o = construir_oferta(it, fuente)
         if o["id_externo"] in vistos:
             continue
-        if _BASURA.search(o["cargo"]) or len(o["cargo"]) > 95:
+        if _BASURA.search(o["cargo"]) or not _cargo_util(o["cargo"]):
             continue
         vistos.add(o["id_externo"])
         # Enriquecer desde el PDF de bases ANTES del filtro de vigencia: el
@@ -1398,6 +1463,7 @@ def _filtrar_items(items, fuente, session, delay, incluir_cerrados):
         if o["fecha_cierre"] and o["fecha_cierre"] < hoy and not incluir_cerrados:
             omitidas += 1
             continue
+        cierre_verificado = o["fecha_cierre"]
         try:
             from scrapers.enrich import enriquecer_oferta
             # Si la oferta apunta a un PDF de bases y la fuente NO lo parseó ya
@@ -1406,12 +1472,21 @@ def _filtrar_items(items, fuente, session, delay, incluir_cerrados):
             # Así avisos cuyo detalle vive en el PDF dejan de ir a revisión.
             pdf_urls = None
             ub = (o.get("url_bases") or "")
-            if not fuente.get("pdf_con_texto") and ub.lower().endswith(".pdf"):
+            if (not fuente.get("pdf_con_texto") or not it.get("texto_pdf")) and ub.lower().endswith(".pdf"):
                 pdf_urls = [ub]
+            # El parser general puede reconocer otras fechas del contrato.
+            # En este modo, solo el cierre comprobado por el extractor
+            # municipal (o HTML del detalle) determina la vigencia.
             enriquecer_oferta(o, texto_html=o.get("descripcion"),
                               pdf_urls=pdf_urls, session=session)
         except Exception:
             pass
+        if fuente.get("pdf_con_texto"):
+            o["fecha_cierre"] = cierre_verificado
+        # El enriquecimiento sucede antes del último filtro de vencimiento.
+        if o["fecha_cierre"] and o["fecha_cierre"] < hoy and not incluir_cerrados:
+            omitidas += 1
+            continue
         ofertas.append(o)
     if usa_bases and bases_cache:
         _bases_cache_guardar(bases_cache)
@@ -1469,6 +1544,9 @@ def ejecutar(dry_run=False, verbose=False, max_results=None, solo=None,
     # institucion_id/fuente_id NULL (ids del catálogo JSON, sin fila en las
     # tablas) → marcar_ofertas_cerradas las identifica por nombre + dominio.
     nombre_por_inst: dict[int, str] = {}
+    # Una fuente vacía, con error o cuyo alcance cambió (OMIL) no permite
+    # cerrar por ausencia ninguna de las otras fuentes de la misma institución.
+    incompletas: set[int] = set()
 
     for fuente in fuentes:
         db = SessionLocal() if (SessionLocal and not dry_run) else None
@@ -1498,12 +1576,17 @@ def ejecutar(dry_run=False, verbose=False, max_results=None, solo=None,
                     db.rollback()
                     logger.exception("  Error upsert: %s", exc)
             if fuente["modo"] not in ("bloqueada", "spa"):
+                if not urls_activas or f_stats["errores"] or fuente.get("requiere_empleador_municipal"):
+                    incompletas.add(int(fuente["id"]))
+            if (fuente["modo"] not in ("bloqueada", "spa")
+                    and not fuente.get("requiere_empleador_municipal")):
                 # No cerramos aqui: acumulamos las URLs vistas y cerramos una
                 # vez por institucion al final (evita que dos fuentes de la
                 # misma muni -p.ej. Renca- se cierren ofertas entre si).
                 urls_por_inst.setdefault(int(fuente["id"]), set()).update(urls_activas)
                 nombre_por_inst.setdefault(int(fuente["id"]), fuente["nombre"])
         except Exception as exc:
+            incompletas.add(int(fuente["id"]))
             f_stats["errores"] += 1
             if db is not None:
                 db.rollback()
@@ -1526,11 +1609,11 @@ def ejecutar(dry_run=False, verbose=False, max_results=None, solo=None,
         time.sleep(delay)
 
     # Cierre por ausencia agrupado por institucion (union de todas sus fuentes).
-    if not dry_run and SessionLocal and urls_por_inst:
+    if not dry_run and SessionLocal and urls_por_inst and not solo and not max_results and not incluir_cerrados:
         db_cierre = SessionLocal()
         try:
             for iid, urls in urls_por_inst.items():
-                if not urls:
+                if not urls or iid in incompletas:
                     continue
                 try:
                     cerradas = marcar_ofertas_cerradas(
