@@ -830,9 +830,25 @@ def get_sugerencias(q: str = Query(..., min_length=1, max_length=100)) -> list[s
     return [row["cargo"] for row in rows]
 
 
+def _alertas_habilitadas() -> bool:
+    """Mismo interruptor del buscador; si falta o falla la lectura, cerrar el alta."""
+    try:
+        row = execute_fetch_one(
+            "SELECT valor FROM site_config WHERE clave = 'alertas_activas'", [],
+        )
+        return bool(row and row.get("valor") == "true")
+    except Exception:
+        return False
+
+
 @router.post("/api/alertas")
 def crear_alerta(request: Request, payload: AlertaPayload) -> dict[str, Any]:
+    if not _alertas_habilitadas():
+        raise HTTPException(status_code=503, detail="Las alertas de empleo aún no están disponibles.")
     _check_public_rate(request, bucket="alertas")
+    # Sin un proveedor configurado no podemos comprobar la titularidad del correo.
+    if not os.getenv("RESEND_API_KEY", os.getenv("EMAIL_API_KEY", "")).strip():
+        raise HTTPException(status_code=503, detail="La confirmación por correo no está disponible temporalmente.")
     email         = validate_email(payload.email)
     region        = payload.region.strip()        if payload.region        else None
     termino       = payload.termino.strip()       if payload.termino       else None
@@ -847,15 +863,10 @@ def crear_alerta(request: Request, payload: AlertaPayload) -> dict[str, Any]:
     if not check["valido"]:
         raise HTTPException(status_code=422, detail=check["motivo"])
 
-    # Doble opt-in: la suscripción NO se activa para envíos hasta que se
-    # confirma el correo. Así se evita que alguien suscriba a un tercero y le
-    # llegue spam (y se protege la reputación del dominio remitente). Si Resend
-    # NO está configurado (dev/staging sin RESEND_API_KEY), no habría forma de
-    # confirmar, así que se degrada al comportamiento anterior: se marca como
-    # verificada de inmediato.
-    email_configurado = bool(os.getenv("RESEND_API_KEY") or os.getenv("EMAIL_API_KEY"))
-    token = secrets.token_urlsafe(32) if email_configurado else None
-    verificada_inicial = not email_configurado
+    # Doble opt-in obligatorio también si el proveedor no está disponible.
+    # Las nuevas altas comienzan sin verificar y con token de un solo uso.
+    token = secrets.token_urlsafe(32)
+    verificada_inicial = False
 
     with get_cursor() as (connection, cursor):
         cursor.execute(
@@ -898,14 +909,17 @@ def crear_alerta(request: Request, payload: AlertaPayload) -> dict[str, Any]:
         response["verificada"] = True
     else:
         # Pendiente de confirmación: enviar (o reenviar) el correo de verificación.
-        if token_envio:
-            try:
-                enviar_verificacion(email, token_envio)
-            except Exception as exc:  # noqa: BLE001 — no romper el alta por un fallo de envío
-                import logging
-                logging.getLogger("api.routers.public").warning(
-                    "No se pudo enviar verificación de alerta a %s: %s", email, exc
-                )
+        try:
+            enviado = enviar_verificacion(email, token_envio) if token_envio else None
+        except Exception:
+            enviado = None
+        if not enviado or not enviado.get("ok"):
+            # El alta sigue pendiente; un nuevo intento renueva el token.
+            # No afirmar que enviamos un correo cuando el proveedor falló.
+            raise HTTPException(
+                status_code=503,
+                detail="No pudimos enviar el correo de confirmación. Intenta nuevamente más tarde.",
+            )
         response["mensaje"] = "Te enviamos un correo para confirmar tu suscripción. Revisa tu bandeja (y spam)."
         response["verificada"] = False
 
