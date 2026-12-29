@@ -656,7 +656,7 @@ def _extraer_de_pdf(session, url_pdf, fuente, delay):
     d["tipo"] = _tipo(t)
     # Un grado EUS o un año no es remuneración.
     if m := re.search(
-        r"(?:renta|remuneraci[oó]n|sueldo)\s*(?:bruta?|l[ií]quida?|mensual)?"
+        r"(?:renta|remuneraci[oó]n|sueldo)\s*(?:brut[oa]|l[ií]quid[oa]|mensual)?"
         r"\s*:?\s*\$\s*\d[\d.]{3,15}", t, re.I
     ):
         d["renta_texto"] = limpiar_texto(m.group(0)).rstrip(".")
