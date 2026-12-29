@@ -5,17 +5,17 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Calculadora de renta por grado (EUS) — contrata o planta .cl</title>
-<meta name="description" content="¿Cuánto paga un grado de la Escala Única de Sueldos? Calcula la renta bruta y el líquido estimado por estamento y grado del empleo público chileno, con reajuste 2026.">
+<meta name="description" content="Simula el reajuste de una remuneración conocida desde diciembre de 2026 y septiembre de 2027 y consulta una escala histórica por grado.">
 <link rel="canonical" href="https://contrataoplanta.cl/calculadora-renta">
 <meta property="og:title" content="Calculadora de renta por grado (EUS) — contrata o planta .cl">
-<meta property="og:description" content="Cuánto paga cada grado de la Escala Única de Sueldos: renta bruta y líquido estimado por estamento, con reajuste 2026.">
+<meta property="og:description" content="Simula los reajustes de la Ley 21.866 y consulta una escala histórica de referencia.">
 <meta property="og:url" content="https://contrataoplanta.cl/calculadora-renta">
 <meta property="og:image" content="https://contrataoplanta.cl/og-default.jpg">
 <meta property="og:type" content="website">
 <meta property="og:locale" content="es_CL">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Calculadora de renta por grado (EUS)">
-<meta name="twitter:description" content="Cuánto paga cada grado de la Escala Única de Sueldos en el sector público chileno.">
+<meta name="twitter:description" content="Reajuste del sector público 2026–2027 y escala histórica referencial.">
 <meta name="twitter:image" content="https://contrataoplanta.cl/og-default.jpg">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="/favicon.ico">
@@ -43,7 +43,7 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
 .calc-panel h2{font-family:'Fraunces',Georgia,serif;font-size:18px;color:var(--azul);margin-bottom:18px}
 .calc-campo{margin-bottom:16px}
 .calc-campo label{display:block;font-size:12px;font-weight:700;color:var(--texto3);letter-spacing:.5px;text-transform:uppercase;margin-bottom:6px}
-.calc-campo select{width:100%;padding:11px 12px;font-size:15px;font-family:inherit;color:var(--texto);background:var(--bg);border:1px solid var(--borde);border-radius:10px;appearance:none;cursor:pointer}
+.calc-campo select,.calc-campo input[type="number"]{width:100%;padding:11px 12px;font-size:15px;font-family:inherit;color:var(--texto);background:var(--bg);border:1px solid var(--borde);border-radius:10px;appearance:none;cursor:pointer}
 .calc-campo select:focus{outline:none;border-color:var(--cielo);box-shadow:0 0 0 3px var(--cielo-l)}
 .calc-check{display:flex;align-items:center;gap:9px;font-size:14px;color:var(--texto2);cursor:pointer;margin-top:4px}
 .calc-check input{width:17px;height:17px;accent-color:var(--azul);cursor:pointer}
@@ -121,16 +121,32 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
   <div class="page-hero-inner">
     <div class="page-kicker">Herramienta</div>
     <h1 class="page-titulo">Calculadora de renta por grado (EUS)</h1>
-    <p class="page-sub">¿Cuánto paga cada grado del sector público? Estima la renta bruta y el líquido según estamento y grado de la Escala Única de Sueldos.</p>
+    <p class="page-sub">Simula el reajuste de una renta conocida y consulta una tabla histórica por grado. La renta vigente depende del servicio y las bases del concurso.</p>
   </div>
 </div>
 
 <div class="page-content">
-  <div class="calc-layout">
+  <section class="calc-panel" aria-labelledby="reajuste-titulo">
+    <h2 id="reajuste-titulo">Simula el reajuste 2026–2027 (Ley 21.866)</h2>
+    <p class="calc-aviso">Ingresa una remuneración bruta conocida al 30 de noviembre de 2026, sujeta al reajuste general. No uses los importes históricos de la tabla inferior.</p>
+    <div class="calc-campo">
+      <label for="calc-monto">Monto sujeto al reajuste (pesos)</label>
+      <input type="number" id="calc-monto" min="1" max="1000000000" step="1" inputmode="numeric" placeholder="Ej.: 1000000" aria-describedby="calc-monto-ayuda">
+    </div>
+    <p id="calc-monto-ayuda" class="calc-aviso">No incluyas componentes excluidos por la ley. Las asignaciones porcentuales se recalculan sobre el sueldo reajustado, no por separado. El importe se calcula en tu dispositivo.</p>
+    <div id="calc-proyeccion" aria-live="polite"></div>
+    <p class="calc-aviso">Desde el 1 de diciembre de 2026: +2,3%. Desde el 1 de septiembre de 2027: +2,3% más la diferencia positiva del IPC anual de noviembre de 2026 sobre 4,6%. Con el IPC de 4,8% informado por el INE, se proyecta +2,5% en septiembre, pendiente de constatación por decreto de Hacienda. Redondeo al peso por tramo; no calcula impuestos ni liquidación real.</p>
+    <p class="fuente-nota"><a href="https://www.diariooficial.interior.gob.cl/publicaciones/2026/12/24/44632-B/01/2924757.pdf#page=1">Ley 21.866, art. 1</a> · <a href="https://www.ine.gob.cl/sala-de-prensa/prensa/general/noticia/2026/12/07/%C3%ADndice-de-precios-al-consumidor-%28ipc%29-de-noviembre-present%C3%B3-una-variaci%C3%B3n-mensual-de-0-6">INE, IPC noviembre 2026</a></p>
+  </section>
+  <div class="calc-tabla-card" role="note">
+    <h2>Escala histórica: vigencia no comprobada</h2>
+    <p class="sub">Los importes de la Subsecretaría del Interior no cuentan con una fecha verificable de vigencia. No deben interpretarse como rentas actuales y no se les aplica un reajuste automático. Consulta la escala actual de la institución o las bases del concurso.</p>
+  </div>
+  <div class="calc-layout" style="margin-top:24px">
 
     <!-- Controles -->
     <aside class="calc-panel">
-      <h2>Calcula tu grado</h2>
+      <h2>Consulta la escala histórica</h2>
       <div class="calc-campo">
         <label for="calc-estamento">Estamento</label>
         <select id="calc-estamento">
@@ -144,19 +160,6 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
         <label for="calc-grado">Grado</label>
         <select id="calc-grado"></select>
       </div>
-      <div class="calc-campo">
-        <label for="calc-vinculo">Tipo de vínculo</label>
-        <select id="calc-vinculo">
-          <option value="contrata" selected>Contrata</option>
-          <option value="planta">Planta</option>
-        </select>
-      </div>
-      <div class="calc-campo">
-        <label class="calc-check">
-          <input type="checkbox" id="calc-reajuste" checked>
-          Aplicar reajuste 2026 (+3,4%)
-        </label>
-      </div>
     </aside>
 
     <!-- Resultado -->
@@ -167,10 +170,10 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
   <!-- Tabla completa del estamento -->
   <div class="calc-tabla-card">
     <h2>Escala completa — <span id="calc-tabla-estamento">Profesional</span></h2>
-    <p class="sub">Renta bruta y líquido estimado para todos los grados de este estamento.</p>
+    <p class="sub">Haberes históricos y estimación ilustrativa tras un descuento hipotético de 18,4%, sin impuestos.</p>
     <table class="calc-tabla">
       <thead>
-        <tr><th>Grado</th><th>Renta bruta</th><th>Líquido estimado</th></tr>
+        <tr><th>Grado</th><th>Bruto histórico</th><th>Estimación ilustrativa</th></tr>
       </thead>
       <tbody id="calc-tabla-body"></tbody>
     </table>
@@ -183,7 +186,7 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
   <div class="premium-card">
     <span class="premium-badge">Próximamente · Premium</span>
     <h2>Lleva la calculadora más lejos</h2>
-    <p>Estamos construyendo herramientas que cruzan estos datos con las ofertas reales. Si te interesan, déjanos tu correo en las alertas y te avisamos primero.</p>
+    <p>Estamos construyendo herramientas que cruzan estos datos con las ofertas reales. Las nuevas funciones se anunciarán cuando estén disponibles.</p>
     <div class="premium-lista">
       <div class="premium-item">Renta real por institución (no solo la escala base)</div>
       <div class="premium-item">Simulador de líquido con tu Isapre y AFP exactas</div>
@@ -195,11 +198,7 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
   </div>
 
   <p class="fuente-nota">
-    <strong>Fuente y método.</strong> Montos basados en la escala de remuneraciones publicada en Transparencia Activa (Subsecretaría del Interior),
-    correspondientes al total de haberes imponible por estamento y grado de la Administración Central.
-    El líquido es una estimación que aplica ~18–19% de descuentos previsionales (AFP + salud + seguro de cesantía).
-    El reajuste 2026 corresponde a la Ley 21.806 (+3,4%). Esta herramienta es referencial y no constituye una liquidación oficial:
-    la renta efectiva de un cargo depende del servicio, sus asignaciones específicas, el sistema de salud y la antigüedad.
+    <strong>Fuente y método de la tabla histórica.</strong> <a href="https://interior.gob.cl/transparencia/doc/escalaRemuneraciones/subint/subint-tablaBase.pdf">Escala publicada en Transparencia Activa de la Subsecretaría del Interior</a> (sin fecha de vigencia verificable). Se mantienen los haberes publicados sin reajuste. El descuento hipotético de 18,4% sirve solo como ilustración; no calcula cotizaciones exactas, topes ni impuestos. La renta efectiva depende del servicio, sus asignaciones específicas, el sistema de salud y la antigüedad.
   </p>
 
 </div>
@@ -208,8 +207,8 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
 
 <div id="site-footer"></div>
 
-<script src="escala-eus-data.js"></script>
-<script src="calculadora-renta.js"></script>
+<script src="escala-eus-data.js?v=20261228"></script>
+<script src="calculadora-renta.js?v=20261228"></script>
 <script src="nav-mobile.js"></script>
 <script src="ads-config.js"></script>
 <script src="ads.js"></script>

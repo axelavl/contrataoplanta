@@ -9,10 +9,9 @@
    IMPORTANTE — esto es REFERENCIAL, no la liquidación exacta de un cargo:
    - Cada servicio tiene asignaciones propias (modernización, zona, bienios,
      responsabilidad, etc.) que cambian el total final.
-   - El reajuste del sector público 2026 (Ley 21.806, +3,4% en dos tramos)
-     se aplica sobre estos valores; usa REAJUSTE_2026 para proyectar.
-   - El líquido depende del sistema de salud (Fonasa 7% vs. Isapre variable),
-     AFP y tipo de vínculo (planta/contrata).
+   - La tabla no identifica su fecha de vigencia. Se conserva como referencia
+     histórica y no se reajusta automáticamente.
+   - El descuento histórico es ilustrativo; no simula una liquidación.
 
    Estructura: window.ESCALA_EUS = { meta, sueldoBase, estamentos }
    ────────────────────────────────────────────────────────────────────────── */
@@ -66,21 +65,18 @@
     }
   };
 
-  // Reajuste sector público 2026 (Ley 21.806): 2,0% (dic-2025) + 1,4% (jun-2026).
-  var REAJUSTE_2026 = 0.034;
-
-  // Descuentos previsionales estimados sobre el imponible (referencial):
-  // AFP ~11,4% (10% + comisión prom.) + Salud 7% + Seguro cesantía 0,6% (contrata).
-  var DESCUENTO_ESTIMADO = {
-    planta: 0.184,    // sin seguro de cesantía
-    contrata: 0.19    // con seguro de cesantía
-  };
+  // Ley 21.866, art. 1. IPC anual noviembre 2026 (INE): 4,8%.
+  // El 0,2 pp adicional del segundo tramo queda sujeto a decreto de Hacienda.
+  var REAJUSTE_DICIEMBRE = 0.023;
+  var REAJUSTE_SEPTIEMBRE_PROYECTADO = 0.025;
+  var DESCUENTO_ESTIMADO = 0.184; // Hipótesis ilustrativa, no cotización.
 
   window.ESCALA_EUS = {
     meta: {
       fuente: 'Transparencia Activa — Subsecretaría del Interior (escala EUS)',
-      nota: 'Valores referenciales del total de haberes imponible. La liquidación real varía por servicio, asignaciones específicas, sistema de salud y antigüedad.',
-      reajuste2026: REAJUSTE_2026
+      nota: 'Tabla histórica sin fecha de vigencia comprobada. No representa rentas vigentes.',
+      vigencia: null,
+      fuenteUrl: 'https://interior.gob.cl/transparencia/doc/escalaRemuneraciones/subint/subint-tablaBase.pdf'
     },
     sueldoBase: sueldoBase,
     estamentos: estamentos,
@@ -94,9 +90,8 @@
       var bruto = est.grados[grado];
       if (bruto == null) return null;
       var base = sueldoBase[grado] || null;
-      var conReajuste = opts.aplicarReajuste !== false;
-      var brutoFinal = conReajuste ? Math.round(bruto * (1 + REAJUSTE_2026)) : bruto;
-      var tasaDesc = DESCUENTO_ESTIMADO[opts.vinculo === 'planta' ? 'planta' : 'contrata'];
+      var brutoFinal = bruto;
+      var tasaDesc = DESCUENTO_ESTIMADO;
       var liquido = Math.round(brutoFinal * (1 - tasaDesc));
       return {
         bruto: bruto,
@@ -104,8 +99,16 @@
         base: base,
         liquidoEstimado: liquido,
         tasaDescuento: tasaDesc,
-        reajusteAplicado: conReajuste
+        reajusteAplicado: false
       };
+    },
+
+    // Monto conocido al 30-11-2026 sujeto al reajuste; no usar tabla histórica.
+    proyectarReajuste: function (monto) {
+      if (!Number.isSafeInteger(monto) || monto < 1 || monto > 1000000000) return null;
+      var diciembre = Math.round(monto * (1 + REAJUSTE_DICIEMBRE));
+      var septiembre = Math.round(diciembre * (1 + REAJUSTE_SEPTIEMBRE_PROYECTADO));
+      return { noviembre: monto, diciembre: diciembre, septiembre: septiembre };
     },
 
     gradosDe: function (estamento) {
