@@ -12,8 +12,8 @@
 #
 # Dominios de Google AdSense agregados a script-src / connect-src / frame-src
 # para habilitar publicidad (ver web/ads.js y MONETIZACION_ADS_RRSS.md). Los
-# anuncios están DESACTIVADOS por defecto (ads-config.js: enabled=false), así
-# que estos orígenes no se contactan hasta que se active AdSense. Nota: algunas
+# anuncios se controlan con ads-config.js y la configuración de Gestión;
+# estos orígenes sólo se contactan cuando la carga está habilitada. Nota: algunas
 # unidades de AdSense (Auto Ads) pueden requerir 'unsafe-inline' en script-src;
 # no se agrega aquí para no debilitar la política — evaluar caso a caso.
 
@@ -54,6 +54,12 @@
 /app.js
   Cache-Control: public, max-age=0, must-revalidate
 /gestion.js
+  Cache-Control: public, max-age=0, must-revalidate
+/analytics.js
+  Cache-Control: public, max-age=0, must-revalidate
+/ads.js
+  Cache-Control: public, max-age=0, must-revalidate
+/ads-config.js
   Cache-Control: public, max-age=0, must-revalidate
 /rich-text.js
   Cache-Control: public, max-age=0, must-revalidate

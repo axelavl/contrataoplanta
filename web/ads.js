@@ -21,6 +21,9 @@
 (function () {
   'use strict';
 
+  // No se solicita publicidad cuando el navegador comunica No rastrear.
+  if (navigator.doNotTrack === '1' || window.doNotTrack === '1' || navigator.doNotTrack === 'yes') return;
+
   var RAILWAY = 'https://contrataoplanta-production.up.railway.app';
   var _h = location.hostname;
   var API = window.__API_BASE ||
@@ -97,9 +100,15 @@
   }
 
   var base = window.ADS_CONFIG || {};
-  // Consulta la config del admin; si falla, usa solo los defaults del archivo.
+  // Con config válida, incluso {}, se mantienen los valores por defecto.
+  // Si no se puede consultar el control de Gestión, no se carga publicidad.
   fetch(API + '/api/site-config')
-    .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (d) { run(combinar(base, d && d.config)); })
-    .catch(function () { run(combinar(base, null)); });
+    .then(function (r) { if (!r.ok) throw new Error('Config no disponible'); return r.json(); })
+    .then(function (d) {
+      if (!d || !d.config || typeof d.config !== 'object' || Array.isArray(d.config)) {
+        throw new Error('Config inválida');
+      }
+      run(combinar(base, d.config));
+    })
+    .catch(function () { placeholders(combinar(base, {ads_enabled: false})); });
 })();

@@ -6,12 +6,14 @@ on:
       - 'web/**'
       - 'scripts/qa/**'
       - 'tests/test_web_smoke_nav.py'
+      - 'tests/test_privacidad_analytics.js'
       - '.github/workflows/web-quality.yml'
   pull_request:
     paths:
       - 'web/**'
       - 'scripts/qa/**'
       - 'tests/test_web_smoke_nav.py'
+      - 'tests/test_privacidad_analytics.js'
       - '.github/workflows/web-quality.yml'
 
 jobs:
@@ -30,6 +32,8 @@ jobs:
         run: python scripts/qa/check_merge_conflicts.py
       - name: Accessibility basics
         run: python scripts/qa/check_accessibility_basics.py
+      - name: Privacy and analytics regression
+        run: node --test tests/test_privacidad_analytics.js
 
   e2e-smoke:
     runs-on: ubuntu-latest
