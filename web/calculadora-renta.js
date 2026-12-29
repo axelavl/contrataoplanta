@@ -16,8 +16,8 @@
 
   var selEst = $('calc-estamento');
   var selGrado = $('calc-grado');
-  var selVinculo = $('calc-vinculo');
-  var chkReajuste = $('calc-reajuste');
+  var monto = $('calc-monto');
+  var proyeccion = $('calc-proyeccion');
   var resultado = $('calc-resultado');
   var tablaBody = $('calc-tabla-body');
   var tablaEstLabel = $('calc-tabla-estamento');
@@ -38,28 +38,24 @@
   function calcular() {
     var est = selEst.value;
     var grado = parseInt(selGrado.value, 10);
-    var r = EUS.calcular(est, grado, {
-      vinculo: selVinculo.value,
-      aplicarReajuste: chkReajuste.checked
-    });
+    var r = EUS.calcular(est, grado);
     if (!r) { resultado.innerHTML = ''; return; }
 
-    var brutoMostrar = r.reajusteAplicado ? r.brutoReajustado : r.bruto;
-    var descPct = Math.round(r.tasaDescuento * 100);
+    var brutoMostrar = r.bruto;
 
     resultado.innerHTML =
       '<div class="calc-cards">' +
         '<div class="calc-card calc-card--bruto">' +
-          '<div class="calc-card-label">Renta bruta mensual</div>' +
+          '<div class="calc-card-label">Renta bruta histórica</div>' +
           '<div class="calc-card-valor">' + fmt.format(brutoMostrar) + '</div>' +
           '<div class="calc-card-desc">' +
-            (r.reajusteAplicado ? 'Incluye reajuste 2026 (+3,4%)' : 'Sin reajuste 2026') +
+            'Sin fecha de vigencia comprobada' +
           '</div>' +
         '</div>' +
         '<div class="calc-card calc-card--liquido">' +
-          '<div class="calc-card-label">Líquido estimado</div>' +
+          '<div class="calc-card-label">Estimación ilustrativa</div>' +
           '<div class="calc-card-valor">' + fmt.format(r.liquidoEstimado) + '</div>' +
-          '<div class="calc-card-desc">Tras ~' + descPct + '% de descuentos previsionales</div>' +
+          '<div class="calc-card-desc">Descuento hipotético de 18,4%, sin impuestos</div>' +
         '</div>' +
       '</div>' +
       '<div class="calc-desglose">' +
@@ -67,7 +63,7 @@
         '<div class="calc-desglose-fila"><span>Asignaciones e incrementos</span><span>' + fmt.format(brutoMostrar - (r.base || 0)) + '</span></div>' +
         '<div class="calc-desglose-fila calc-desglose-total"><span>Total haberes (bruto)</span><span>' + fmt.format(brutoMostrar) + '</span></div>' +
       '</div>' +
-      '<p class="calc-aviso">Valor referencial. La liquidación real depende del servicio, asignaciones específicas (zona, modernización, bienios), sistema de salud y antigüedad. ' +
+      '<p class="calc-aviso">Escala histórica, sin vigencia comprobada. La liquidación real depende del servicio, asignaciones específicas (zona, modernización, bienios), sistema de salud y antigüedad. ' +
       'Si la oferta indica una renta distinta, prevalece la de la oferta.</p>';
   }
 
@@ -79,11 +75,8 @@
     tablaEstLabel.textContent = info.etiqueta;
     var grados = EUS.gradosDe(est);
     var rows = grados.map(function (g) {
-      var r = EUS.calcular(est, g, {
-        vinculo: selVinculo.value,
-        aplicarReajuste: chkReajuste.checked
-      });
-      var bruto = r.reajusteAplicado ? r.brutoReajustado : r.bruto;
+      var r = EUS.calcular(est, g);
+      var bruto = r.bruto;
       return '<tr><td>Grado ' + g + '</td><td>' + fmt.format(bruto) +
              '</td><td>' + fmt.format(r.liquidoEstimado) + '</td></tr>';
     });
@@ -92,12 +85,26 @@
 
   function actualizarTodo() { calcular(); pintarTabla(); }
 
+  function pintarProyeccion() {
+    var r = EUS.proyectarReajuste(monto.valueAsNumber);
+    if (!r) {
+      proyeccion.textContent = monto.value ? 'Ingresa un monto entero válido entre $1 y $1.000.000.000.' : '';
+      return;
+    }
+    proyeccion.innerHTML =
+      '<div class="calc-cards">' +
+      '<div class="calc-card calc-card--bruto"><div class="calc-card-label">Diciembre 2026 (+2,3%)</div>' +
+      '<div class="calc-card-valor">' + fmt.format(r.diciembre) + '</div></div>' +
+      '<div class="calc-card calc-card--bruto"><div class="calc-card-label">Septiembre 2027 (proyección +2,5%)</div>' +
+      '<div class="calc-card-valor">' + fmt.format(r.septiembre) + '</div></div></div>';
+  }
+
   /* ── Init ── */
   poblarGrados();
   actualizarTodo();
 
   selEst.addEventListener('change', function () { poblarGrados(); actualizarTodo(); });
   selGrado.addEventListener('change', calcular);
-  selVinculo.addEventListener('change', actualizarTodo);
-  chkReajuste.addEventListener('change', actualizarTodo);
+  monto.addEventListener('input', pintarProyeccion);
+  pintarProyeccion();
 })();
