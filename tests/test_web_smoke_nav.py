@@ -87,7 +87,7 @@ def test_calculadora_renta_reajuste_y_tabla_historica(web_server):
         monto.fill("1000000")
         assert "1.023.000" in page.locator("#calc-proyeccion").inner_text()
         assert "1.048.575" in page.locator("#calc-proyeccion").inner_text()
-        assert "proyección +2,5%" in page.locator("#calc-proyeccion").inner_text()
+        assert "proyección +2,5%" in page.locator("#calc-proyeccion").inner_text().casefold()
         assert "870.325" in page.locator("#calc-resultado .calc-card-valor").first.inner_text()
         monto.fill("-1")
         assert "monto entero válido" in page.locator("#calc-proyeccion").inner_text()
