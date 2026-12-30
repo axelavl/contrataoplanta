@@ -201,3 +201,9 @@ def test_ejecutar_unap_no_cierra_legado_por_ausencia(monkeypatch):
     monkeypatch.setattr(U, "marcar_ofertas_cerradas", cierre)
     stats = U.ejecutar(solo="unap")
     assert len(writes) == 1 and stats["actualizadas"] == 1 and stats["cerradas"] == 0
+
+
+def test_redirect_a_otro_pdf_oficial_no_contamina_perfil():
+    s = Session([R(302, {"Location": PERFIL + "otro.pdf"})])
+    assert U._get_unap(s, NOMBRAMIENTOS, perfil=True) is None
+    assert s.llamadas == [NOMBRAMIENTOS]
