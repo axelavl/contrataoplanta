@@ -93,6 +93,17 @@ def _fecha(value):
     return str(value)[:10] if value else ""
 
 
+class IdentidadOcupada(RuntimeError):
+    """Otro writer está reconciliando el mismo aviso: no insertar ni cerrar."""
+
+
+def _intentar_lock(execute, iid, ident):
+    llave = int.from_bytes(hashlib.sha256(f"trabajando:{iid}:{ident.aviso}".encode()).digest()[:8], "big", signed=True)
+    row = execute("SELECT pg_try_advisory_xact_lock(:lock)", {"lock": llave}).fetchone()
+    if not row or row[0] is not True:
+        raise IdentidadOcupada(f"Identidad ATS en curso (institución {iid}, aviso {ident.aviso})")
+
+
 def resolver_aliases(execute, iid, url, cargo, region=None, fecha_cierre=None):
     """Lista de aliases verificados en orden de preferencia; caller en transacción.
 
@@ -103,8 +114,7 @@ def resolver_aliases(execute, iid, url, cargo, region=None, fecha_cierre=None):
     ident = identidad(url)
     if not iid or not ident or not _fold(cargo):
         return []
-    llave = int.from_bytes(hashlib.sha256(f"trabajando:{iid}:{ident.aviso}".encode()).digest()[:8], "big", signed=True)
-    execute("SELECT pg_advisory_xact_lock(:lock)", {"lock": llave})
+    _intentar_lock(execute, iid, ident)
     candidatos = []
     for row in _candidatos(execute, iid, ident):
         oid, h, original, oferta, titulo, reg, cierre, desc, nombre, portal = row
@@ -141,6 +151,7 @@ def refrescar_alias(execute, alias, datos):
             grado_eus = COALESCE(grado_eus, CAST(:grado AS TEXT)),
             nivel = COALESCE(NULLIF(nivel, ''), NULLIF(:nivel, '')),
             ciudad = COALESCE(NULLIF(ciudad, ''), NULLIF(:ciudad, '')),
+            region = COALESCE(NULLIF(region, ''), NULLIF(:region, '')),
             numero_vacantes = COALESCE(numero_vacantes, :vacantes),
             horas_semanales = COALESCE(horas_semanales, :horas),
             email_postulacion = COALESCE(NULLIF(email_postulacion, ''), NULLIF(:email, '')),
@@ -154,7 +165,7 @@ def refrescar_alias(execute, alias, datos):
               "renta_max": datos.get("renta_bruta_max"),
               "area": datos.get("area_profesional"), "tipo_cargo": datos.get("tipo_cargo"),
               "tipo_contrato": datos.get("tipo_contrato"), "grado": datos.get("grado_eus"),
-              "nivel": datos.get("nivel"), "ciudad": datos.get("ciudad"),
+              "nivel": datos.get("nivel"), "ciudad": datos.get("ciudad"), "region": datos.get("region"),
               "vacantes": datos.get("numero_vacantes"), "horas": datos.get("horas_semanales"),
               "email": datos.get("email_postulacion"), "estado": datos.get("estado") or "activo"})
 
@@ -171,8 +182,12 @@ def adaptador_cursor(cursor):
 def hashes_aliases_vistos(execute, iid, urls):
     """Conserva aliases que corresponden a IDs vistos al cerrar por ausencia."""
     resultado = set()
+    if not iid:
+        return resultado
     identidades = [identidad(u) for u in urls]
     for ident in dict.fromkeys(x for x in identidades if x):
+        # Si otro writer sigue trabajando, el caller omite el cierre entero.
+        _intentar_lock(execute, iid, ident)
         for row in _candidatos(execute, iid, ident):
             _, h, original, oferta, _, _, _, _, nombre, portal = row
             if h and any(equivalentes(ident, identidad(u), nombre=nombre, portal=portal)
