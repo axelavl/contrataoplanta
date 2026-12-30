@@ -121,7 +121,9 @@ def parse_sanpedro(html, url, ahora):
     if not bases:
         return []
     titulo = _texto(soup.select_one("main h1"))
-    tipo = "planta" if re.search(r"cargos? titulares?", titulo, re.I) else None
+    # Ley 19.378: titular con contrato indefinido no equivale necesariamente
+    # a planta administrativa ni a Código del Trabajo. Conservar la etiqueta
+    # oficial en descripción; el enum actual no tiene titular APS.
     ofertas = {}
     for a in soup.select("main a.cargo-item[href]"):
         ficha = _url(url, a["href"], "concursos.saludspa.cl",
@@ -143,7 +145,7 @@ def parse_sanpedro(html, url, ahora):
             312, nombre, ficha, bases, inicio, cierre,
             f"{titulo}. Código {codigo}. {establecimiento}. {horas} horas semanales; "
             f"{vacantes} vacante(s). Postulación en el portal oficial.",
-            vacantes=vacantes, tipo=tipo, horas=horas)
+            vacantes=vacantes, horas=horas)
     return list(ofertas.values())
 
 
