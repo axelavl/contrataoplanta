@@ -100,6 +100,7 @@ async function doLogin() {
 }
 
 async function logout() {
+  if (window.ScraperHealthUI) window.ScraperHealthUI.reset(document);
   // Intento de revocación en el servidor; si falla, igual limpiamos local.
   if (_creds && _creds.header) {
     try {
@@ -111,6 +112,7 @@ async function logout() {
   }
   sessionStorage.removeItem('_gc');
   _creds = null;
+  if (window.ScraperHealthUI) window.ScraperHealthUI.reset(document);
   _rol = 'admin';
   document.body.classList.remove('rol-lector');
   const _av = document.getElementById('rol-aviso'); if (_av) _av.remove();
@@ -127,6 +129,7 @@ function showApp() {
   document.getElementById('app').style.display = 'block';
   aplicarRol();
   loadDashboard();
+  if (document.getElementById('tab-scraper-health')?.classList.contains('active')) loadScraperHealth();
 }
 
 // Ajusta la UI según el rol: oculta pestañas solo-admin y, para lectores,
@@ -234,6 +237,7 @@ document.querySelectorAll('.sidebar button[data-tab]').forEach(btn => {
     if (tab === 'ofertas')  loadOfertas(1);
     else if (tab === 'estadisticas') loadAnalitica();
     else if (tab === 'scrapers') loadScrapers();
+    else if (tab === 'scraper-health') loadScraperHealth();
     else if (tab === 'fuentes')  loadFuentes();
     else if (tab === 'revision') loadRevision();
     else if (tab === 'destacadas') loadDestacadas();
@@ -1709,6 +1713,13 @@ async function extraerOferta() {
   }
 }
 
+// ── SALUD SCRAPERS (read-only, API autenticada existente) ──────
+function loadScraperHealth() {
+  const session = _creds;
+  if (!session || !window.ScraperHealthUI) return;
+  return window.ScraperHealthUI.load(document, api, () => _creds === session);
+}
+
 // ── SCRAPERS ──────────────────────────────────────────────────
 async function loadScrapers() {
   const tbody = document.getElementById('scrapers-tbody');
@@ -2861,6 +2872,9 @@ document.addEventListener('click', e => {
     case 'load-diagnostico':   loadDiagnostico(); break;
     case 'export-ofertas':     exportOfertas(); break;
     case 'load-scrapers':      loadScrapers(); break;
+    case 'load-scraper-health': loadScraperHealth(); break;
+    case 'health-source-prev': if (window.ScraperHealthUI) window.ScraperHealthUI.paginate(document, -1); break;
+    case 'health-source-next': if (window.ScraperHealthUI) window.ScraperHealthUI.paginate(document, 1); break;
     case 'load-revision':      loadRevision(); break;
     case 'load-alertas':       loadAlertas(); break;
     case 'abrir-test-email':   abrirTestEmail(); break;
@@ -2954,6 +2968,8 @@ document.addEventListener('change', e => {
     case 'ofertas':  loadOfertas(1); break;
     case 'analitica': loadAnalitica(); break;
     case 'scrapers': loadScrapers(); break;
+    case 'health-reload': loadScraperHealth(); break;
+    case 'health-filter': if (window.ScraperHealthUI) window.ScraperHealthUI.filter(document); break;
     case 'revision': loadRevision(); break;
     case 'alertas':  loadAlertas(); break;
     case 'alertas-toggle': _toggleAlertasMaster(); break;
@@ -2967,6 +2983,7 @@ document.addEventListener('change', e => {
 document.addEventListener('input', e => {
   if (e.target.matches('[data-input="ofertas-q"]')) debounceSearch();
   if (e.target.matches('[data-input="catalog-filter"]') && _catalogData.length) renderCatalog();
+  if (e.target.matches('[data-input="health-filter"]') && window.ScraperHealthUI) window.ScraperHealthUI.filter(document);
 });
 
 // ── Keyboard ───────────────────────────────────────────────────
