@@ -58,6 +58,7 @@ from scrapers import bcentral as bcentral_scraper
 from scrapers import armada as armada_scraper
 from scrapers import divsal as divsal_scraper
 from scrapers import municipios as municipios_scraper
+from scrapers import concursos_especificos as concursos_especificos_scraper
 from scrapers import famae as famae_scraper
 from scrapers import laborum as laborum_scraper
 from scrapers import codelco as codelco_scraper
@@ -145,7 +146,7 @@ _PERFILES_NUEVO_ESTANDAR: frozenset[str] = frozenset({"carabineros_pdf_first", "
 # + Fiscalía (146, fiscalia.py, sale de trabajando) y puertos/empresas
 # (166 ENAER, 285 EPI, 290 Talcahuano, 291 Pto Montt, 292 Chacabuco,
 #  293 Austral, 708 FOJI, 709 PRODEMU) por puertos_empresas.py.
-_IDS_NUEVO_ESTANDAR: frozenset[int] = frozenset({
+_IDS_NUEVO_ESTANDAR: frozenset[int] = concursos_especificos_scraper.IDS | frozenset({
     145, 158, 706, 165, 707, 279, 280, 275,
     146, 166, 285, 290, 291, 292, 293, 708, 709,
     132,  # Fundación Integra (aira_integra.py + trabajando.py _EXTRA)
@@ -1309,6 +1310,15 @@ async def main(argv: list[str] | None = None) -> int:
                     _run_modulo_ejecutar_sync, "municipios", municipios_scraper.ejecutar
                 )
             )
+        # Concursos específicos: limitar a las instituciones seleccionadas.
+        ids_especificos = concursos_especificos_scraper.IDS.intersection(
+            s.get("id") for s in catalog_sources
+        )
+        if ids_especificos:
+            reports.append(await asyncio.to_thread(
+                _run_modulo_ejecutar_sync, "concursos específicos",
+                concursos_especificos_scraper.ejecutar, ids=ids_especificos,
+            ))
         # LinkedIn Peñalolén (401): herramienta asistida; corre solo si existe el
         # archivo curado de URLs junto al scraper (si no, no haría nada útil).
         _linkedin_urls = Path(__file__).resolve().parent / "linkedin_urls.txt"
