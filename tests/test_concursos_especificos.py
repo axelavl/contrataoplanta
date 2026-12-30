@@ -145,3 +145,117 @@ def test_detalle_caido_no_invalida_oferta_valida(monkeypatch):
     monkeypatch.setattr(c, "_get", get)
     stats = c.ejecutar(dry_run=True, ids={312}, delay=0, ahora=AHORA)
     assert stats["encontradas"] == 2 and stats["errores"] == 1 and stats["cerradas"] == 0
+
+
+class RespuestaHTTP:
+    def __init__(self, status=200, *, location=None, longitud=None, partes=()):
+        self.status_code = status
+        self.headers = {}
+        if location:
+            self.headers["Location"] = location
+        if longitud is not None:
+            self.headers["Content-Length"] = str(longitud)
+        self.partes = partes
+        self.encoding = "utf-8"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import requests
+            raise requests.HTTPError("HTTP error")
+
+    def iter_content(self, chunk_size):
+        yield from self.partes
+
+
+class SesionHTTP:
+    def __init__(self, respuestas):
+        self.respuestas = iter(respuestas)
+        self.llamadas = []
+
+    def get(self, url, **kwargs):
+        assert kwargs["allow_redirects"] is False
+        assert kwargs["stream"] is True
+        self.llamadas.append(url)
+        return next(self.respuestas)
+
+
+@pytest.mark.parametrize("destino", [
+    "https://169.254.169.254/metadata",
+    "http://1ta.cl/otra/",
+    "https://1ta.cl:8443/otra/",
+    "https://1ta.cl@privado.invalid/otra/",
+    "https://usuario@1ta.cl/otra/",
+    "https://www.municunco.cl/noticias/",
+    "https://1ta.cl.evil.invalid/otra/",
+    "//127.0.0.1/privado",
+])
+def test_redirect_inseguro_no_emite_segundo_get(destino):
+    s = SesionHTTP([RespuestaHTTP(302, location=destino)])
+    with pytest.raises(ValueError, match="URL no permitida"):
+        c._get(s, PDF1)
+    assert s.llamadas == [PDF1]
+
+
+def test_redirect_alias_oficial_y_relativo():
+    s = SesionHTTP([
+        RespuestaHTTP(301, location="https://www.1ta.cl/bases/"),
+        RespuestaHTTP(302, location="/destino/"),
+        RespuestaHTTP(partes=[b'{"ok":true}']),
+    ])
+    r = c._get(s, PDF1)
+    assert r.json() == {"ok": True}
+    assert s.llamadas == [PDF1, "https://www.1ta.cl/bases/", "https://www.1ta.cl/destino/"]
+
+
+def test_redirect_exceso_y_url_inicial_no_permitida():
+    s = SesionHTTP([RespuestaHTTP(302, location="/otra/")] * (c.MAX_REDIRECTS + 1))
+    with pytest.raises(ValueError, match="Demasiadas redirecciones"):
+        c._get(s, PDF1)
+    assert len(s.llamadas) == c.MAX_REDIRECTS + 1
+    otro = SesionHTTP([])
+    with pytest.raises(ValueError):
+        c._get(otro, "https://127.0.0.1/")
+    assert not otro.llamadas
+
+
+def test_respuesta_limitada_por_anuncio_y_bytes(monkeypatch):
+    monkeypatch.setattr(c, "MAX_RESPONSE_BYTES", 5)
+    for r in (RespuestaHTTP(longitud=6), RespuestaHTTP(partes=[b"123", b"456"])):
+        with pytest.raises(ValueError, match="tamaño máximo"):
+            c._get(SesionHTTP([r]), PDF1)
+    assert c._get(SesionHTTP([RespuestaHTTP(partes=[b"12345"])]), PDF1).text == "12345"
+
+
+def test_tribunal_email_explicito_no_contacto_consultas():
+    texto = """CONCURSO PÚBLICO
+RELATOR/A ABOGADO/A GRADO N° 10
+I. DESCRIPCIÓN DEL CARGO
+Dependencias del Primer Tribunal Ambiental en Antofagasta.
+Consultas: consultas@1ta.cl
+Los/as postulantes deberán enviar los antecedentes de su postulación que se
+indican más abajo a la casilla rrhh@1ta.cl (en un archivo PDF).
+Las postulaciones se recibirán hasta las 23:59 horas del 31 de diciembre de 2026.
+"""
+    fecha = datetime(2026, 12, 16, 8, tzinfo=c.CHILE)
+    assert c.parse_tribunal(texto, PDF1, fecha, AHORA)["email_postulacion"] == "rrhh@1ta.cl"
+    assert c.parse_tribunal(texto.replace("enviar los antecedentes", "consultar requisitos"),
+                           PDF1, fecha, AHORA)["email_postulacion"] is None
+
+
+def test_sanpedro_area_se_clasifica_por_cargo_no_establecimiento():
+    html = SPA_HTML.replace("</main>", 
+        ficha("DSM-E-01", "Encargado/a de Finanzas", "Departamento de Salud Municipal", 1) +
+        ficha("DSM-E-02", "Encargado/a de Adquisiciones", "Departamento de Salud Municipal", 1) +
+        ficha("CSF-F-01", "Chofer", "CESFAM San Pedro de Atacama", 1) + "</main>")
+    ofertas = c.parse_sanpedro(html, SPA, AHORA)
+    areas = {o["cargo"].split(" — ")[0]: o["area_profesional"] for o in ofertas}
+    assert areas["Encargado/a de Finanzas"] == "Finanzas"
+    assert areas["Encargado/a de Adquisiciones"] == "Administración"
+    assert areas["Chofer"] == "Servicios Generales"
+    assert areas["Médico Cirujano"] == "Salud"
