@@ -21,8 +21,12 @@ EXPECTED_BATCHES = (
     "senado (135)", "poder_judicial (138)", "fiscalia (146)", "puertos/empresas",
     "municipios", "linkedin_penalolen (401)", "aira_integra (132)", "adp (130)",
     "universidades", "universidades_wp", "universidades_portal", "universidades_tabla",
+    "concursos específicos",  # lote de la versión propuesta en #398
 )
-CONDITIONAL = {"linkedin_penalolen (401)": "Condicional: requiere archivo de URLs curadas"}
+CONDITIONAL = {
+    "linkedin_penalolen (401)": "Condicional: requiere archivo de URLs curadas",
+    "concursos específicos": "Condicional: disponible desde versión con scraper de concursos específicos (#398)",
+}
 DYNAMIC_CLASSES = (
     "WordPressScraper", "GenericSiteScraper", "HiringRoomScraper",
     "FfaaScraper", "PlaywrightScraper",
