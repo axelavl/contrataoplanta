@@ -141,7 +141,9 @@ def test_pdf_sin_texto_no_inventa_plazo(monkeypatch):
 
 
 def test_enlace_twitter_home_y_query_no_son_detalle():
-    f = _fuente("renca")
+    # Este test aísla la validación de URLs; la lectura obligatoria de PDFs
+    # de Renca tiene una batería propia en test_municipios_renca.py.
+    f = dict(_fuente("renca"), pdf_con_texto=False, pdf_fechas_renca=False)
     sesion = Sesion(Respuesta("<main><h1>Analista</h1></main>"))
     html = (
         '<a href="https://twitter.com/home?status=https%3A//renca.cl/proceso-de-seleccion-falso/">X</a>'
