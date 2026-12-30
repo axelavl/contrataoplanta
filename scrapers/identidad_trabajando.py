@@ -144,7 +144,7 @@ def refrescar_alias(execute, alias, datos):
             numero_vacantes = COALESCE(numero_vacantes, :vacantes),
             horas_semanales = COALESCE(horas_semanales, :horas),
             email_postulacion = COALESCE(NULLIF(email_postulacion, ''), NULLIF(:email, '')),
-            activa = TRUE, estado = 'activo', actualizada_en = NOW(),
+            activa = (:estado = 'activo'), estado = :estado, actualizada_en = NOW(),
             fecha_actualizado = NOW(), ultima_vista_en = NOW()
         WHERE id = :oid
         """, {"oid": alias.id, "descripcion": datos.get("descripcion"),
@@ -156,7 +156,7 @@ def refrescar_alias(execute, alias, datos):
               "tipo_contrato": datos.get("tipo_contrato"), "grado": datos.get("grado_eus"),
               "nivel": datos.get("nivel"), "ciudad": datos.get("ciudad"),
               "vacantes": datos.get("numero_vacantes"), "horas": datos.get("horas_semanales"),
-              "email": datos.get("email_postulacion")})
+              "email": datos.get("email_postulacion"), "estado": datos.get("estado") or "activo"})
 
 
 def adaptador_cursor(cursor):
