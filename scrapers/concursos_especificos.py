@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from urllib.parse import quote, urljoin, urlsplit
 from zoneinfo import ZoneInfo
@@ -33,6 +34,13 @@ FUENTES = {
 }
 IDS = frozenset(FUENTES)
 MAX_DETALLES = 12
+MAX_REDIRECTS = 3
+MAX_RESPONSE_BYTES = 12 * 1024 * 1024
+_HOSTS = (
+    frozenset({"concursos.saludspa.cl"}),
+    frozenset({"1ta.cl", "www.1ta.cl"}),
+    frozenset({"municunco.cl", "www.municunco.cl"}),
+)
 _FECHA_ES = r"\d{1,2}\s+de\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\s+de(?:l)?\s+\d{4}"
 _HORA = r"\d{1,2}:\d{2}"
 _NO_AVISO = re.compile(
@@ -45,11 +53,15 @@ def _texto(nodo):
 
 
 def _url(base, enlace, host, ruta):
-    p = urlsplit(urljoin(base, enlace or ""))
-    if (p.scheme == "https" and p.hostname in {host, "www." + host}
-            and not p.username and not p.password
-            and re.fullmatch(ruta, p.path, re.I)):
-        return f"https://{p.hostname}{p.path}"
+    try:
+        p = urlsplit(urljoin(base, enlace or ""))
+        hosts = next((grupo for grupo in _HOSTS if host in grupo), frozenset())
+        if (p.scheme == "https" and p.hostname in hosts
+                and p.username is None and p.password is None and p.port in (None, 443)
+                and re.fullmatch(ruta, p.path, re.I)):
+            return f"https://{p.hostname}{p.path}"
+    except ValueError:
+        pass
     return None
 
 
@@ -74,7 +86,8 @@ def _fecha_hora_dmy(s):
 
 
 def _oferta(iid, cargo, url, bases, inicio, cierre, descripcion, *,
-            vacantes=None, tipo=None, horas=None, renta=None, email=None, modalidad=None):
+            vacantes=None, tipo=None, horas=None, renta=None, email=None, modalidad=None,
+            area_cargo=None):
     nombre, sector, region, ciudad, _ = FUENTES[iid]
     # La BD conserva DATE; el límite horario original queda en el detalle
     # y se usa para el filtro de captura.
@@ -84,7 +97,7 @@ def _oferta(iid, cargo, url, bases, inicio, cierre, descripcion, *,
         "sector": sector, "region": region, "ciudad": ciudad,
         "cargo": cargo, "url_original": url, "url_bases": bases,
         "descripcion": f"{descripcion} | Cierre de postulaciones: {cierre:%d-%m-%Y %H:%M} (hora de Chile).",
-        "area_profesional": clasificar_area(cargo, None),
+        "area_profesional": clasificar_area(area_cargo or cargo, None),
         "tipo_cargo": tipo, "nivel": None, "modalidad": modalidad,
         "horas_semanales": horas, "jornada": None, "numero_vacantes": vacantes,
         "fecha_publicacion": inicio.date(), "fecha_cierre": cierre.date(),
@@ -145,7 +158,7 @@ def parse_sanpedro(html, url, ahora):
             312, nombre, ficha, bases, inicio, cierre,
             f"{titulo}. Código {codigo}. {establecimiento}. {horas} horas semanales; "
             f"{vacantes} vacante(s). Postulación en el portal oficial.",
-            vacantes=vacantes, horas=horas)
+            vacantes=vacantes, horas=horas, area_cargo=cargo)
     return list(ofertas.values())
 
 
@@ -194,7 +207,13 @@ def parse_tribunal(texto, url, publicacion, ahora):
     vac = re.search(r"\bVacantes\s*:\s*(\d+)", plano, re.I)
     horas = re.search(r"(\d+)\s+horas semanales", plano, re.I)
     renta = re.search(r"Renta bruta(?:\s+(?:aproximada de|mensual(?: de)?))?\s*\$\s*([\d.]+)", plano, re.I)
-    email = re.search(r"[\w.+-]+@1ta\.cl", plano, re.I)
+    # Únicamente la casilla explícita de envío de antecedentes. Un correo
+    # de consultas o contacto institucional no es canal de postulación.
+    correos = {m.casefold() for m in re.findall(
+        r"\b(?:enviar|remitir)\s+los\s+antecedentes[^.]{0,180}?"
+        r"\b(?:a\s+la\s+casilla|al\s+correo(?:\s+electr[oó]nico)?)\s*:?\s*"
+        r"([\w.+-]+@1ta\.cl)\b", plano, re.I)}
+    email = next(iter(correos)) if len(correos) == 1 else None
     desc = f"Concurso público del Primer Tribunal Ambiental para {cargo}. Lugar de desempeño: Antofagasta."
     if horas:
         desc += f" {horas[1]} horas semanales."
@@ -205,7 +224,7 @@ def parse_tribunal(texto, url, publicacion, ahora):
                    tipo="codigo_trabajo" if re.search(r"Código del Trabajo", plano, re.I) else None,
                    horas=int(horas[1]) if horas else None,
                    renta=int(renta[1].replace(".", "")) if renta else None,
-                   email=email[0] if email else None,
+                   email=email,
                    modalidad="Híbrida" if re.search(r"modalidad híbrida", plano, re.I) else None)
 
 
@@ -286,13 +305,68 @@ def parse_cunco(html, url, ahora):
     return list(salida.values())
 
 
-def _get(session, url):
-    r = session.get(url, timeout=25)
-    r.raise_for_status()
-    if urlsplit(r.url).hostname.removeprefix("www.") != urlsplit(url).hostname.removeprefix("www."):
-        raise ValueError("Redirección a un host distinto")
-    return r
+@dataclass(frozen=True)
+class Respuesta:
+    content: bytes
+    encoding: str | None = None
 
+    @property
+    def text(self):
+        try:
+            return self.content.decode(self.encoding or "utf-8", errors="replace")
+        except LookupError:
+            return self.content.decode("utf-8", errors="replace")
+
+    def json(self):
+        return json.loads(self.content)
+
+
+def _host_seguro(url, permitidos):
+    try:
+        p = urlsplit(url)
+        if (p.scheme == "https" and p.hostname in permitidos
+                and p.username is None and p.password is None
+                and p.port in (None, 443)
+                and not re.search(r"[\x00-\x20\\]", url)):
+            return p.hostname
+    except ValueError:
+        pass
+    raise ValueError("URL no permitida para esta fuente")
+
+
+def _get(session, url):
+    # Comprobar CADA salto antes de emitir GET. requests seguiría redirects
+    # a otro host (incluida la red privada del runtime) sin este control.
+    try:
+        inicial = urlsplit(url).hostname
+    except ValueError:
+        raise ValueError("URL inicial inválida") from None
+    permitidos = next((grupo for grupo in _HOSTS if inicial in grupo), frozenset())
+    for salto in range(MAX_REDIRECTS + 1):
+        _host_seguro(url, permitidos)
+        with session.get(url, timeout=25, allow_redirects=False, stream=True) as r:
+            if r.status_code in (301, 302, 303, 307, 308):
+                if salto >= MAX_REDIRECTS or not r.headers.get("Location"):
+                    raise ValueError("Demasiadas redirecciones o destino ausente")
+                destino = urljoin(url, r.headers["Location"])
+                _host_seguro(destino, permitidos)
+                url = destino
+                continue
+            r.raise_for_status()
+            if not 200 <= r.status_code < 300:
+                raise ValueError("Respuesta HTTP no válida")
+            # Limitar tanto tamaño anunciado como bytes descomprimidos.
+            longitud = r.headers.get("Content-Length", "")
+            if longitud.isdigit() and int(longitud) > MAX_RESPONSE_BYTES:
+                raise ValueError("Respuesta supera el tamaño máximo")
+            partes, total = [], 0
+            for parte in r.iter_content(chunk_size=65536):
+                total += len(parte)
+                if total > MAX_RESPONSE_BYTES:
+                    raise ValueError("Respuesta supera el tamaño máximo")
+                partes.append(parte)
+            return Respuesta(b"".join(partes), r.encoding)
+    raise ValueError("Demasiadas redirecciones")
 
 def _pdf_texto(contenido):
     if not contenido.startswith(b"%PDF-"):
