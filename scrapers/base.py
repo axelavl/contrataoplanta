@@ -1567,63 +1567,84 @@ class BaseScraper(abc.ABC):
 
         canonical = canonicalizar_url(raw.url)
 
+        from scrapers.identidad_trabajando import identidad, resolver_aliases, refrescar_alias, adaptador_cursor
+        identidad_ats = identidad(raw.url)
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO ofertas (
-                    fuente_id, id_externo, url_oferta, url_original, url_hash, contenido_hash,
-                    cargo, descripcion, institucion_id, institucion_nombre, sector,
-                    area_profesional, tipo_cargo, nivel, region, ciudad,
-                    renta_bruta_min, renta_bruta_max, renta_texto, renta_tipo, grado_eus, url_bases,
-                    fecha_publicacion, fecha_cierre,
-                    activa, es_nueva, detectada_en, ultima_vista_en
-                ) VALUES (
-                    -- fuente_id defensivo: NULL si la fuente no está en `fuentes`
-                    -- (evita ForeignKeyViolation ofertas_fuente_id_fkey que
-                    -- descartaba la oferta entera). Ver nota en db/database.py.
-                    (SELECT id FROM fuentes WHERE id = %s), %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s, %s,
-                    %s, %s,
-                    TRUE, TRUE, NOW(), NOW()
+            ejecutar = adaptador_cursor(cur)
+            aliases = resolver_aliases(ejecutar, inst_id, raw.url, raw.cargo, region_norm, raw.fecha_cierre) if identidad_ats else []
+            if aliases:
+                refrescar_alias(ejecutar, aliases[0], {
+                    "descripcion": raw.descripcion, "url_bases": raw.url_bases,
+                    "fecha_publicacion": raw.fecha_publicacion, "fecha_cierre": raw.fecha_cierre,
+                    "renta_bruta_min": renta_min, "renta_bruta_max": renta_max,
+                    "tipo_cargo": tipo_norm, "area_profesional": raw.area_profesional or clasificar_area(raw.cargo, raw.descripcion),
+                    "grado_eus": grado, "nivel": raw.nivel, "ciudad": raw.ciudad,
+                })
+                self._hashes_vistos.update(a.url_hash for a in aliases if a.url_hash)
+                oferta_id, es_insert = aliases[0].id, False
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO ofertas (
+                        fuente_id, id_externo, url_oferta, url_original, url_hash, contenido_hash,
+                        cargo, descripcion, institucion_id, institucion_nombre, sector,
+                        area_profesional, tipo_cargo, nivel, region, ciudad,
+                        renta_bruta_min, renta_bruta_max, renta_texto, renta_tipo, grado_eus, url_bases,
+                        fecha_publicacion, fecha_cierre,
+                        activa, es_nueva, detectada_en, ultima_vista_en
+                    ) VALUES (
+                        -- fuente_id defensivo: NULL si la fuente no está en `fuentes`
+                        -- (evita ForeignKeyViolation ofertas_fuente_id_fkey que
+                        -- descartaba la oferta entera). Ver nota en db/database.py.
+                        (SELECT id FROM fuentes WHERE id = %s), %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s, %s,
+                        %s, %s,
+                        TRUE, TRUE, NOW(), NOW()
+                    )
+                    ON CONFLICT (url_hash) DO UPDATE SET
+                        cargo               = EXCLUDED.cargo,
+                        descripcion         = EXCLUDED.descripcion,
+                        institucion_nombre  = EXCLUDED.institucion_nombre,
+                        sector              = EXCLUDED.sector,
+                        area_profesional    = EXCLUDED.area_profesional,
+                        tipo_cargo          = EXCLUDED.tipo_cargo,
+                        nivel               = EXCLUDED.nivel,
+                        region              = EXCLUDED.region,
+                        ciudad              = EXCLUDED.ciudad,
+                        renta_bruta_min     = EXCLUDED.renta_bruta_min,
+                        renta_bruta_max     = EXCLUDED.renta_bruta_max,
+                        renta_texto         = EXCLUDED.renta_texto,
+                        renta_tipo          = EXCLUDED.renta_tipo,
+                        grado_eus           = EXCLUDED.grado_eus,
+                        url_bases           = EXCLUDED.url_bases,
+                        fecha_cierre        = EXCLUDED.fecha_cierre,
+                        contenido_hash      = EXCLUDED.contenido_hash,
+                        activa              = TRUE,
+                        actualizada_en      = NOW(),
+                        ultima_vista_en     = NOW(),
+                        es_nueva            = FALSE
+                    WHERE NOT %s OR (ofertas.institucion_id = EXCLUDED.institucion_id
+                                    AND LOWER(BTRIM(ofertas.cargo)) = LOWER(BTRIM(EXCLUDED.cargo)))
+                    RETURNING id, (xmax = 0) AS es_insert
+                    """,
+                    (
+                        self.fuente_id, raw.id_externo, canonical, raw.url, uhash, c_hash,
+                        raw.cargo.strip()[:500], raw.descripcion, inst_id,
+                        raw.institucion_nombre.strip()[:300], raw.sector,
+                        raw.area_profesional or clasificar_area(raw.cargo, raw.descripcion),
+                        tipo_norm, raw.nivel,
+                        region_norm, raw.ciudad,
+                        renta_min, renta_max, renta_texto_final, renta_tipo, grado, raw.url_bases,
+                        raw.fecha_publicacion, raw.fecha_cierre, bool(identidad_ats),
+                    ),
                 )
-                ON CONFLICT (url_hash) DO UPDATE SET
-                    cargo               = EXCLUDED.cargo,
-                    descripcion         = EXCLUDED.descripcion,
-                    institucion_nombre  = EXCLUDED.institucion_nombre,
-                    sector              = EXCLUDED.sector,
-                    area_profesional    = EXCLUDED.area_profesional,
-                    tipo_cargo          = EXCLUDED.tipo_cargo,
-                    nivel               = EXCLUDED.nivel,
-                    region              = EXCLUDED.region,
-                    ciudad              = EXCLUDED.ciudad,
-                    renta_bruta_min     = EXCLUDED.renta_bruta_min,
-                    renta_bruta_max     = EXCLUDED.renta_bruta_max,
-                    renta_texto         = EXCLUDED.renta_texto,
-                    renta_tipo          = EXCLUDED.renta_tipo,
-                    grado_eus           = EXCLUDED.grado_eus,
-                    url_bases           = EXCLUDED.url_bases,
-                    fecha_cierre        = EXCLUDED.fecha_cierre,
-                    contenido_hash      = EXCLUDED.contenido_hash,
-                    activa              = TRUE,
-                    actualizada_en      = NOW(),
-                    ultima_vista_en     = NOW(),
-                    es_nueva            = FALSE
-                RETURNING id, (xmax = 0) AS es_insert
-                """,
-                (
-                    self.fuente_id, raw.id_externo, canonical, raw.url, uhash, c_hash,
-                    raw.cargo.strip()[:500], raw.descripcion, inst_id,
-                    raw.institucion_nombre.strip()[:300], raw.sector,
-                    raw.area_profesional or clasificar_area(raw.cargo, raw.descripcion),
-                    tipo_norm, raw.nivel,
-                    region_norm, raw.ciudad,
-                    renta_min, renta_max, renta_texto_final, renta_tipo, grado, raw.url_bases,
-                    raw.fecha_publicacion, raw.fecha_cierre,
-                ),
-            )
-            oferta_id, es_insert = cur.fetchone()
+                guardada = cur.fetchone()
+                if not guardada:
+                    self.log.warning("Identidad Trabajando incompatible; omitir aviso")
+                    return
+                oferta_id, es_insert = guardada
 
         if es_insert:
             self.report.guardadas += 1
@@ -2039,9 +2060,32 @@ class LegacyBaseScraper(abc.ABC):
                     cursor.execute("SAVEPOINT oferta_sp")
                     try:
                         normalized = self.normalize_offer(offer)
-                        exists = self._oferta_exists(cursor, normalized["url_oferta"])
                         self._upsert_institucion_si_corresponde(cursor, normalized)
-                        cursor.execute(self._offer_upsert_sql(), self._offer_params(normalized))
+                        from scrapers.identidad_trabajando import identidad, resolver_aliases, refrescar_alias, adaptador_cursor
+                        ejecutar = adaptador_cursor(cursor)
+                        aliases = resolver_aliases(
+                            ejecutar, normalized.get("institucion_id"), normalized["url_oferta"],
+                            normalized.get("cargo"), normalized.get("region"), normalized.get("fecha_cierre"),
+                        )
+                        if aliases:
+                            refrescar_alias(ejecutar, aliases[0], self._offer_params(normalized))
+                            exists = True
+                            # No cerrar un alias que hoy vimos por otro enlace.
+                            seen_urls.extend(a.url_oferta for a in aliases if a.url_oferta)
+                        else:
+                            if identidad(normalized["url_oferta"]):
+                                cursor.execute(
+                                    "SELECT institucion_id FROM ofertas WHERE url_oferta = %s AND cargo = %s",
+                                    (normalized["url_oferta"], normalized["cargo"]),
+                                )
+                                previa = cursor.fetchone()
+                                if previa and previa[0] != normalized.get("institucion_id"):
+                                    cursor.execute("RELEASE SAVEPOINT oferta_sp")
+                                    stats["descartadas"] += 1
+                                    self.logger.warning("Identidad Trabajando incompatible; omitir aviso")
+                                    continue
+                            exists = self._oferta_exists(cursor, normalized["url_oferta"])
+                            cursor.execute(self._offer_upsert_sql(), self._offer_params(normalized))
                         cursor.execute("RELEASE SAVEPOINT oferta_sp")
                         if exists:
                             stats["actualizadas"] += 1
