@@ -1567,18 +1567,24 @@ class BaseScraper(abc.ABC):
 
         canonical = canonicalizar_url(raw.url)
 
-        from scrapers.identidad_trabajando import identidad, resolver_aliases, refrescar_alias, adaptador_cursor
+        from scrapers.identidad_trabajando import identidad, resolver_aliases, refrescar_alias, adaptador_cursor, IdentidadOcupada
         identidad_ats = identidad(raw.url)
         with conn.cursor() as cur:
             ejecutar = adaptador_cursor(cur)
-            aliases = resolver_aliases(ejecutar, inst_id, raw.url, raw.cargo, region_norm, raw.fecha_cierre) if identidad_ats else []
+            try:
+                aliases = resolver_aliases(ejecutar, inst_id, raw.url, raw.cargo, region_norm, raw.fecha_cierre) if identidad_ats else []
+            except IdentidadOcupada:
+                self._contencion_trabajando = True
+                self.report.descartadas_duplicadas += 1
+                self.log.info("Identidad ATS ocupada; omitir captura y cierre por ausencia")
+                return
             if aliases:
                 refrescar_alias(ejecutar, aliases[0], {
                     "descripcion": raw.descripcion, "url_bases": raw.url_bases,
                     "fecha_publicacion": raw.fecha_publicacion, "fecha_cierre": raw.fecha_cierre,
                     "renta_bruta_min": renta_min, "renta_bruta_max": renta_max,
                     "tipo_cargo": tipo_norm, "area_profesional": raw.area_profesional or clasificar_area(raw.cargo, raw.descripcion),
-                    "grado_eus": grado, "nivel": raw.nivel, "ciudad": raw.ciudad,
+                    "grado_eus": grado, "nivel": raw.nivel, "ciudad": raw.ciudad, "region": region_norm,
                 })
                 self._hashes_vistos.update(a.url_hash for a in aliases if a.url_hash)
                 oferta_id, es_insert = aliases[0].id, False
@@ -1642,6 +1648,7 @@ class BaseScraper(abc.ABC):
                 )
                 guardada = cur.fetchone()
                 if not guardada:
+                    self.report.descartadas_duplicadas += 1
                     self.log.warning("Identidad Trabajando incompatible; omitir aviso")
                     return
                 oferta_id, es_insert = guardada
@@ -1708,7 +1715,7 @@ class BaseScraper(abc.ABC):
         por otra fuente (p.ej. empleospublicos.cl). Conservador: sin id o sin
         dominio claro, no cierra nada.
         """
-        if not self._hashes_vistos:
+        if getattr(self, "_contencion_trabajando", False) or not self._hashes_vistos:
             return
         from urllib.parse import urlparse as _urlparse
         inst = getattr(self, "institucion", None) or {}
@@ -2051,6 +2058,8 @@ class LegacyBaseScraper(abc.ABC):
 
         seen_urls = sorted({offer["url_oferta"] for offer in ofertas if offer.get("url_oferta")})
         urls_descartadas: set[str] = set()
+        contencion_trabajando = False
+        from scrapers.identidad_trabajando import IdentidadOcupada
         connection = self.get_connection()
         connection.autocommit = False
 
@@ -2061,7 +2070,7 @@ class LegacyBaseScraper(abc.ABC):
                     try:
                         normalized = self.normalize_offer(offer)
                         self._upsert_institucion_si_corresponde(cursor, normalized)
-                        from scrapers.identidad_trabajando import identidad, resolver_aliases, refrescar_alias, adaptador_cursor
+                        from scrapers.identidad_trabajando import identidad, resolver_aliases, refrescar_alias, adaptador_cursor, mismo_cargo
                         ejecutar = adaptador_cursor(cursor)
                         aliases = resolver_aliases(
                             ejecutar, normalized.get("institucion_id"), normalized["url_oferta"],
@@ -2075,11 +2084,12 @@ class LegacyBaseScraper(abc.ABC):
                         else:
                             if identidad(normalized["url_oferta"]):
                                 cursor.execute(
-                                    "SELECT institucion_id FROM ofertas WHERE url_oferta = %s AND cargo = %s",
-                                    (normalized["url_oferta"], normalized["cargo"]),
+                                    "SELECT institucion_id, cargo FROM ofertas WHERE url_oferta = %s OR url_original = %s",
+                                    (normalized["url_oferta"], normalized["url_oferta"]),
                                 )
-                                previa = cursor.fetchone()
-                                if previa and previa[0] != normalized.get("institucion_id"):
+                                previas = cursor.fetchall()
+                                if any(p[0] != normalized.get("institucion_id")
+                                       or not mismo_cargo(p[1], normalized["cargo"]) for p in previas):
                                     cursor.execute("RELEASE SAVEPOINT oferta_sp")
                                     stats["descartadas"] += 1
                                     self.logger.warning("Identidad Trabajando incompatible; omitir aviso")
@@ -2096,6 +2106,11 @@ class LegacyBaseScraper(abc.ABC):
                             stats["actualizadas"] += 1
                         else:
                             stats["nuevas"] += 1
+                    except IdentidadOcupada:
+                        cursor.execute("ROLLBACK TO SAVEPOINT oferta_sp")
+                        contencion_trabajando = True
+                        stats["descartadas"] += 1
+                        self.logger.info("Identidad ATS ocupada; omitir captura y cierre por ausencia")
                     except IntakeRejected as exc:
                         # No es un error: el intake transversal decidió descartarla.
                         cursor.execute("ROLLBACK TO SAVEPOINT oferta_sp")
@@ -2122,7 +2137,8 @@ class LegacyBaseScraper(abc.ABC):
                         )
 
                 urls_vigentes = sorted(set(seen_urls) - urls_descartadas)
-                stats["cerradas"] = self._mark_missing_offers_closed(cursor, urls_vigentes)
+                if not contencion_trabajando:
+                    stats["cerradas"] = self._mark_missing_offers_closed(cursor, urls_vigentes)
             connection.commit()
         except Exception:
             connection.rollback()
@@ -2781,7 +2797,8 @@ class LegacyBaseScraper(abc.ABC):
             lugar_desempenio = COALESCE(EXCLUDED.lugar_desempenio, ofertas.lugar_desempenio),
             fecha_scraped = NOW(),
             fecha_actualizado = NOW()
-        WHERE NOT %(ats_identity)s OR ofertas.institucion_id = EXCLUDED.institucion_id
+        WHERE NOT %(ats_identity)s OR (ofertas.institucion_id = EXCLUDED.institucion_id
+                                      AND LOWER(BTRIM(ofertas.cargo)) = LOWER(BTRIM(EXCLUDED.cargo)))
         """
 
     def _offer_params(self, offer: dict[str, Any]) -> dict[str, Any]:
