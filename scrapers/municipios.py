@@ -214,7 +214,9 @@ FUENTES: list[dict[str, Any]] = [
     {"clave": "renca", "id": 407, "nombre": "Municipalidad de Renca",
      "region": RM, "ciudad": "Renca", "modo": "enlaces_detalle",
      "url": "https://renca.cl/trabaja-con-nosotros-en-renca/",
-     "detalle_re": r"/proceso-de-seleccion[^/\"']*"},
+     "detalle_re": r"/proceso-de-seleccion[^/\"']*",
+     "pdf_host": "renca.cl", "pdf_con_texto": True,
+     "pdf_fechas_renca": True},
     {"clave": "ecentral", "id": 385, "nombre": "Municipalidad de Estación Central",
      "region": RM, "ciudad": "Estación Central", "modo": "headings",
      "url": "https://www.ecentral.cl/bolsa-de-empleo-2026/"},
@@ -270,7 +272,9 @@ FUENTES: list[dict[str, Any]] = [
     {"clave": "renca_cat", "id": 407, "nombre": "Municipalidad de Renca",
      "region": "Metropolitana de Santiago", "ciudad": "Renca", "modo": "enlaces_detalle",
      "url": "https://renca.cl/category/trabaja-con-nosotros/",
-     "detalle_re": r"/proceso-de-seleccion[^/\"']*"},
+     "detalle_re": r"/proceso-de-seleccion[^/\"']*",
+     "pdf_host": "renca.cl", "pdf_con_texto": True,
+     "pdf_fechas_renca": True},
 
     # ── No accesibles con requests puro (declaradas, no construidas) ────────
     {"clave": "maipu_cp", "id": 398, "nombre": "Municipalidad de Maipú (concursos)",
@@ -552,26 +556,39 @@ def _limpiar_cargo(cargo: str) -> str:
     return limpiar_texto(c)
 
 
-def _bases_pdf(soup, base_url: str) -> str | None:
+def _bases_pdf(soup, base_url: str, host_permitido: str | None = None) -> str | None:
     """PDF de BASES/perfil del concurso, excluyendo formularios y declaraciones
     juradas (Formulario 1-A/1-B/1-C NO son bases). Si no hay ninguno cuyo nombre
     lo delate pero sí hay UN único PDF no-excluido en la página, se asume que ese
     es la base (caso Independencia: la página enlaza sólo el PDF del concurso)."""
     candidatos: list[str] = []
+    preferidos: list[str] = []
     for a in soup.find_all("a", href=True):
         href = a["href"]
         if ".pdf" not in href.lower():
             continue
         url = urljoin(base_url, href)
+        if host_permitido:
+            p = urlparse(url)
+            if (p.scheme != "https" or not p.hostname
+                    or p.hostname.lower().removeprefix("www.") != host_permitido
+                    or not p.path.lower().endswith(".pdf")):
+                continue
         low = unquote(url).lower()
         if any(x in low for x in _PDF_EXCLUIR):
             continue  # formulario / declaracion / anexo / solicitud → no es base
         texto_a = limpiar_texto(a.get_text(" ", strip=True)).lower()
         if re.search(r"(base|perfil|descriptor|convocatoria|concurso|t[ée]rminos de ref)",
                      low + " " + texto_a):
-            return url
+            if not host_permitido:
+                return url
+            if url not in preferidos:
+                preferidos.append(url)
         if url not in candidatos:
             candidatos.append(url)
+    # En Renca no elegir al azar entre dos PDFs identificados como bases.
+    if host_permitido and preferidos:
+        return preferidos[0] if len(preferidos) == 1 else None
     return candidatos[0] if len(candidatos) == 1 else None
 
 
@@ -625,6 +642,14 @@ def _pdf_texto(contenido: bytes) -> str:
 
 
 # ── Modos de extracción ──────────────────────────────────────────────────────
+def _pdf_oficial_renca(url):
+    if not url:
+        return False
+    p = urlparse(url)
+    return (p.scheme == "https" and p.hostname in ("renca.cl", "www.renca.cl")
+            and p.path.lower().endswith(".pdf"))
+
+
 def _extraer_de_pdf(session, url_pdf, fuente, delay):
     """Parsea el PDF de bases y devuelve requisitos, cierre, tipo, renta, correos
     y un extracto de texto (`texto_pdf`) para páginas de detalle con HTML pobre
@@ -632,20 +657,30 @@ def _extraer_de_pdf(session, url_pdf, fuente, delay):
     if not fuente.get("pdf_con_texto"):
         return {}
     time.sleep(delay / 2)
+    if fuente.get("pdf_fechas_renca") and not _pdf_oficial_renca(url_pdf):
+        return {}
     rp = _get(session, url_pdf)
     if rp is None:
+        return {}
+    if fuente.get("pdf_fechas_renca") and not _pdf_oficial_renca(getattr(rp, "url", url_pdf)):
         return {}
     texto = _pdf_texto(rp.content)
     if not texto.strip():
         logger.info("  PDF sin capa de texto utilizable: %s", url_pdf)
         return {}
-    from scrapers.municipios_pdf import extraer_cargo, extraer_fechas
+    from scrapers.municipios_pdf import extraer_cargo, extraer_fechas, extraer_fechas_renca
     t = limpiar_texto(texto)
     d: dict[str, Any] = {"texto_pdf": t[:1800]}
-    d.update(extraer_fechas(texto))
-    cargo = extraer_cargo(texto)
-    if cargo.get("cargo") and _cargo_util(str(cargo["cargo"])):
-        d.update(cargo)
+    if fuente.get("pdf_fechas_renca"):
+        d.update(extraer_fechas_renca(texto))
+        # En Renca la ficha identifica el cargo y el PDF el plazo. No usar
+        # el código de concurso del HTML como identidad: hay fichas con
+        # códigos repetidos erróneos que corresponden a puestos distintos.
+    else:
+        d.update(extraer_fechas(texto))
+        cargo = extraer_cargo(texto)
+        if cargo.get("cargo") and _cargo_util(str(cargo["cargo"])):
+            d.update(cargo)
     if not d.get("fecha_cierre"):
         logger.info("  PDF sin cierre explícito inequívoco: %s", url_pdf)
     if m := re.search(r"Requisitos[^:]{0,25}:?\s*(.{30,1500})", t, re.I):
@@ -1155,14 +1190,17 @@ def extraer_enlaces_detalle(html, fuente, session, delay):
     items = []
     for url, titulo in urls:
         if ".pdf" in urlparse(url).path.lower() or urlparse(url).hostname == "drive.google.com":
-            if not fuente.get("requiere_empleador_municipal"):
+            if (not fuente.get("requiere_empleador_municipal")
+                    and not fuente.get("pdf_fechas_renca")):
                 items.append({"cargo": (titulo or "Concurso público")[:500],
                               "url": url, "tipo": "Concurso Público Municipal"})
             continue
         time.sleep(delay)
         rd = _get(session, url)
         if rd is None:
-            if _cargo_util(_limpiar_cargo(titulo)) and not fuente.get("requiere_empleador_municipal"):
+            if (_cargo_util(_limpiar_cargo(titulo))
+                    and not fuente.get("requiere_empleador_municipal")
+                    and not fuente.get("pdf_fechas_renca")):
                 items.append({"cargo": _limpiar_cargo(titulo), "url": url})
             continue
         # No interpretar redirecciones al índice/otro host como una ficha.
@@ -1194,20 +1232,29 @@ def extraer_enlaces_detalle(html, fuente, session, delay):
             continue
         if not cargo:
             continue
-        url_bases = _bases_pdf(s2, url)
+        url_bases = _bases_pdf(s2, url, host_permitido="renca.cl"
+                               if fuente.get("pdf_fechas_renca") else None)
         # Cuando la página de detalle enlaza el PDF de bases y la fuente lo marca
         # con texto (Independencia), el aviso REAL vive en el PDF: lo parseamos
         # para completar cierre / requisitos / tipo / renta / correos. El HTML de
         # estas páginas suele ser sólo el título + "descargar bases".
         pdf = _extraer_de_pdf(session, url_bases, fuente, delay) if url_bases else {}
+        if fuente.get("pdf_fechas_renca") and not pdf.get("fecha_cierre"):
+            # Un plazo desconocido no equivale a oferta vigente. Omitir de
+            # este lote y revisar; no darlo por cerrado en la base histórica.
+            logger.info("  Renca omitida: cierre no acreditado en bases oficiales (%s)", url)
+            continue
         # Descripción: usa el HTML si es sustancioso; si es pobre, el extracto PDF.
         if len(texto_full) < 200 and pdf.get("texto_pdf"):
             bloque = pdf["texto_pdf"][:1800]
         # Cierre: el rango de RECEPCIÓN de antecedentes ("02 al 07 de julio") es
         # el plazo real y tiene prioridad sobre un "hasta el …" suelto, que puede
         # ser la vigencia del contrato (Cerro Navia: "hasta el 31 de diciembre").
-        cierre = (pdf.get("fecha_cierre") or _cierre_rango(texto_full)
-                  or _cierre_envio(texto_full))
+        if fuente.get("pdf_fechas_renca"):
+            cierre = pdf["fecha_cierre"]
+        else:
+            cierre = (pdf.get("fecha_cierre") or _cierre_rango(texto_full)
+                      or _cierre_envio(texto_full))
         if _cargo_util(pdf.get("cargo")):
             cargo = pdf["cargo"]
         correo = _emails_postulacion(texto_full) or pdf.get("email_postulacion")
@@ -1576,7 +1623,12 @@ def ejecutar(dry_run=False, verbose=False, max_results=None, solo=None,
                     db.rollback()
                     logger.exception("  Error upsert: %s", exc)
             if fuente["modo"] not in ("bloqueada", "spa"):
-                if not urls_activas or f_stats["errores"] or fuente.get("requiere_empleador_municipal"):
+                if (not urls_activas or f_stats["errores"]
+                        or fuente.get("requiere_empleador_municipal")
+                        or fuente.get("pdf_fechas_renca")):
+                    # Renca cambió el criterio de admisión: una omisión por
+                    # falta de PDF o plazo no demuestra baja. La reconciliación
+                    # histórica debe ser revisada por separado.
                     incompletas.add(int(fuente["id"]))
             if (fuente["modo"] not in ("bloqueada", "spa")
                     and not fuente.get("requiere_empleador_municipal")):
