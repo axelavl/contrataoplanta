@@ -146,6 +146,135 @@ def extraer_fechas(texto: str) -> dict[str, date]:
     return datos
 
 
+
+# Renca publica el cronograma de postulación como tabla de dos columnas.
+# pdfplumber a veces entrelaza columna de fecha y etiqueta:
+# "22 al 31 de DICIEMBRE de\nDifusión y Plazo de Postulación\n2026".
+_RENCA_FILA = re.compile(r"^difusi[oó]n\s+y\s+plazo\s+de\s+(?:la\s+)?postulaci[oó]n\b\s*:?\s*", re.I)
+_RENCA_RANGO = re.compile(
+    rf"^(?:(?:desde\s+el|del)\s+)?(\d{{1,2}})"
+    rf"(?:\s+(?:de\s+)?({_MES})(?:\s+(?:de(?:l)?\s+)?(\d{{4}}))?)?"
+    rf"\s+al\s+({_FECHA})\s*\.?$", re.I)
+_RENCA_HASTA = re.compile(
+    rf"\bhasta\s+(?:(?:las?\s+\d{{1,2}}(?:\s*:\s*\d{{2}})?\s*:?\s*"
+    rf"(?:horas?|hrs?\.?)?\s*[,;]?\s*(?:del|el)?\s*)|(?:el\s+)?)"
+    rf"({_FECHA})(?!\d)", re.I)
+_RENCA_MECANISMO = re.compile(r"^mecanismo\s+de\s+postulaci[oó]n\s*:?\s*$", re.I)
+_RENCA_FIN_MECANISMO = re.compile(
+    r"^(?:los/as\s+postulantes\s+deben\s+presentar|consideraciones\s+generales|"
+    r"documentos\s+requeridos|requisitos\s+de\s+postulaci[oó]n)\b", re.I)
+
+
+def _rango_renca(texto: str) -> tuple[date | None, date] | None:
+    """El año de cierre debe estar explícito en la fila; no usa fecha de captura."""
+    texto = texto.strip()
+    if m := _RANGO.fullmatch(texto.rstrip(".")):
+        inicio, cierre = _fecha(m[1]), _fecha(m[2])
+        return (inicio, cierre) if inicio and cierre and inicio <= cierre else None
+    if m := _RENCA_RANGO.fullmatch(texto):
+        cierre = _fecha(m[4])
+        if cierre is None:
+            return None
+        # Un rango como “29 de octubre al 6 de noviembre 2026” comparte año
+        # explícito. Si el mes inicial cruza hacia el año anterior, desconocido.
+        mes = _MESES[m[2].lower()] if m[2] else cierre.month
+        anio = int(m[3]) if m[3] else cierre.year
+        try:
+            inicio = date(anio, mes, int(m[1]))
+        except ValueError:
+            inicio = None
+        if inicio and inicio > cierre:
+            inicio = None
+        return (inicio, cierre)
+    return None
+
+
+def extraer_fechas_renca(texto: str) -> dict[str, date]:
+    """Calendario y canales de postulación de las bases de Renca.
+
+    No se confunde la fecha de evaluación/finalización con el cierre. Cuando
+    existen vías alternativas, el cierre del aviso es el último día en que
+    se puede postular por alguna de ellas. Fechas discordantes entre la tabla
+    y los canales, o una vía sin plazo verificable, quedan indeterminadas.
+    """
+    # pypdf puede partir palabras por el espaciado interno del PDF.
+    texto = re.sub(r"\b(?:anteced\s+entes|antecedente\s+s)\b", "antecedentes", texto, flags=re.I)
+    texto = re.sub(r"\bcor\s+reo\b", "correo", texto, flags=re.I)
+    texto = re.sub(r"\bhor\s+as\b", "horas", texto, flags=re.I)
+    lineas = [re.sub(r"\s+", " ", l).strip() for l in texto.splitlines() if l.strip()]
+    rangos: set[tuple[date | None, date]] = set()
+    for i, linea in enumerate(lineas):
+        m = _RENCA_FILA.match(linea)
+        if not m:
+            continue
+        resto = linea[m.end():].strip()
+        # Si está a la izquierda, las fechas de la misma fila se imprimen
+        # justo antes de la etiqueta, no en la siguiente etapa de selección.
+        candidatos = [resto] if resto else ([lineas[i - 1]] if i else [])
+        if i + 1 < len(lineas) and re.fullmatch(r"\d{4}\.?", lineas[i + 1]):
+            candidatos = [c + " " + lineas[i + 1].rstrip(".") for c in candidatos] + candidatos
+        if not resto and i + 1 < len(lineas):
+            candidatos.append(lineas[i + 1])
+            if i + 2 < len(lineas) and re.fullmatch(r"\d{4}\.?", lineas[i + 2]):
+                candidatos.append(f"{lineas[i + 1]} {lineas[i + 2].rstrip('.')}")
+        for candidato in candidatos:
+            rango = _rango_renca(candidato)
+            if rango:
+                rangos.add(rango)
+                break
+
+    cierres = {cierre for _, cierre in rangos}
+    if len(cierres) > 1:
+        return {}
+    cierre_tabla = _unica(cierres)
+
+    # Solo buscar fechas de postulación dentro del bloque de mecanismos.
+    canales: list[date] = []
+    incompleto = False
+    for i, linea in enumerate(lineas):
+        if not _RENCA_MECANISMO.fullmatch(linea):
+            continue
+        bloque = []
+        for siguiente in lineas[i + 1:i + 45]:
+            if _RENCA_FIN_MECANISMO.match(siguiente):
+                break
+            bloque.append(siguiente)
+        tramos = re.split(r"(?m)^\d{1,2}\.\s*-?\s*", "\n".join(bloque))
+        for j, tramo in enumerate(tramos):
+            plano = " ".join(tramo.split())
+            medio = (re.search(
+                r"\bpresentar\s+(?:(?:sus|los)\s+)?antecedentes\b.{0,100}?\bcorreo\b",
+                plano, re.I) or re.search(
+                r"\b(?:hacerlos?\s+llegar|presentar\s+(?:(?:sus|los)\s+)?antecedentes)"
+                r"\b.{0,100}?\boficina\s+de\s+partes\b", plano, re.I))
+            if not medio:
+                if j > 0 and plano:
+                    incompleto = True
+                continue
+            fechas = {f for m in _RENCA_HASTA.finditer(plano[medio.start():])
+                      if (f := _fecha(m[1])) is not None}
+            # Una vía puede exigir dos envíos (correo + Bolsa Nacional de
+            # Empleo); si sus fechas difieren, no asumir el plazo más largo.
+            if len(fechas) == 1:
+                canales.append(next(iter(fechas)))
+            else:
+                incompleto = True
+
+    if incompleto:
+        return {}
+    cierre_canales = max(canales) if canales else None
+    if cierre_tabla and cierre_canales and cierre_tabla != cierre_canales:
+        return {}
+    cierre = cierre_tabla or cierre_canales
+    if not cierre:
+        return {}
+    datos = {"fecha_cierre": cierre}
+    inicios = {inicio for inicio, _ in rangos if inicio is not None}
+    if (inicio := _unica(inicios)) and inicio <= cierre:
+        datos["fecha_inicio"] = inicio
+    return datos
+
+
 def extraer_cargo(texto: str) -> dict[str, str | int]:
     """Nombre y vacantes cuando están declarados como tales, no suposiciones."""
     lineas = [re.sub(r"\s+", " ", l).strip() for l in texto.splitlines() if l.strip()]
