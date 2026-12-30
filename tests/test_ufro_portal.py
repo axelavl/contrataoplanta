@@ -108,7 +108,12 @@ def test_detalle_ficha():
 
 
 # ── Flujo completo por POST ──────────────────────────────────────────────────
-def test_procesar_flujo_post_completo():
+def test_procesar_flujo_post_completo(monkeypatch):
+    class FechaFija(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 7, 7)
+    monkeypatch.setattr(U, "date", FechaFija)
     ofertas = U._procesar_ufro(_FUENTE, _Sess(), incluir_cerrados=False)
     assert len(ofertas) == 1
     o = ofertas[0]
