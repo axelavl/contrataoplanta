@@ -85,3 +85,32 @@ test('fallo o sesión cambiada no pinta datos antiguos', async () => {
   await ui.load(doc, async () => fixture(), () => false);
   assert.equal(doc.getElementById('health-modules-tbody').innerHTML, '');
 });
+
+test('lote persistente con red no medida no se presenta verde', () => {
+  const e = entry({estado:'persistencia_red_no_medida', atribucion:'lote'});
+  const row = {...source(1), estado:e.estado, ultimo_intento:e, ultimo_exito:e, historial:[e]};
+  const html = ui.moduleRow(row);
+  assert.match(html, /pill yellow/);
+  assert.doesNotMatch(html, /pill green/);
+  assert.match(html, /red no medida/i);
+  assert.match(html, /Red no medida o no informada/);
+  assert.match(ui.summary({...fixture(), modulos:[row]}), /Persistencia con red no medida/);
+});
+test('un 401 atrasado no cierra una sesión nueva; el 401 actual sí', async () => {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const src = fs.readFileSync(require.resolve('../web/gestion.js'), 'utf8');
+  const code = src.slice(src.indexOf('async function api(endpoint'), src.indexOf('// ── Toast'));
+  const ctx = vm.createContext({});
+  vm.runInContext("let _creds = {header:'old'}; let logouts=0; let reply; const API_BASE=''; const ADMIN_PATH='x'; function logout(){ logouts++; _creds=null;} function fetch(){return new Promise(r=>{reply=r;});}" + code, ctx);
+  const stale = vm.runInContext("api('/scraper-health')", ctx);
+  vm.runInContext("_creds={header:'new'}; reply({status:401});", ctx);
+  await assert.rejects(stale, /Sesión expirada/);
+  assert.equal(vm.runInContext('logouts', ctx), 0);
+  assert.equal(vm.runInContext('_creds.header', ctx), 'new');
+  const active = vm.runInContext("api('/scraper-health')", ctx);
+  vm.runInContext("reply({status:401});", ctx);
+  await assert.rejects(active, /Sesión expirada/);
+  assert.equal(vm.runInContext('logouts', ctx), 1);
+  assert.equal(vm.runInContext('_creds', ctx), null);
+});

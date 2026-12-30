@@ -8,6 +8,7 @@
 })(typeof window !== 'undefined' ? window : null, function () {
   const STATES = {
     positivo: ['green', 'Persistencia observada'],
+    persistencia_red_no_medida: ['yellow', 'Persistencia · red no medida'],
     parcial: ['yellow', 'Parcial: resultados + errores'],
     error: ['red', 'Error registrado'],
     sin_resultados: ['gray', '0 resultados, sin confirmar'],
@@ -44,7 +45,8 @@
   function badge(state, nominal = false) {
     const [color, label] = STATES[state] || STATES.sin_telemetria;
     const shown = nominal && state === 'positivo' ? 'Resultado positivo (nominal)' : label;
-    return '<span class="pill ' + (nominal && state === 'positivo' ? 'yellow' : color) + '">' +
+    return '<span class="pill ' + (nominal && state === 'positivo' ? 'yellow' : color) + '"' +
+      (state === 'persistencia_red_no_medida' ? ' title="Persistencia registrada; cero errores registrados, errores de red no medidos"' : '') + '>' +
       esc(shown) + '</span>';
   }
   function mark(entry) {
@@ -61,7 +63,9 @@
   }
   const fields = ['encontradas', 'guardadas', 'actualizadas', 'errores', 'errores_red'];
   function counters(entry) {
-    return fields.map(f => '<td class="health-number">' + number(entry && entry[f]) + '</td>').join('');
+    return fields.map(f => '<td class="health-number"' +
+      (f === 'errores_red' && entry && entry[f] == null ? ' title="Red no medida o no informada"' : '') +
+      '>' + number(entry && entry[f]) + '</td>').join('');
   }
   function history(row) {
     const observations = lst(row.historial);
@@ -79,7 +83,8 @@
       esc(row.ambito === 'lote_configurado' ? 'Lote configurado' : 'Reporte no atribuido') +
       (row.nota ? ' · ' + esc(row.nota) : '') + '</div></td><td>' +
       badge(row.estado) + '</td><td>' + mark(row.ultimo_intento) + age(row) +
-      '</td><td>' + mark(row.ultimo_exito) + '</td>' +
+      '</td><td>' + mark(row.ultimo_exito) + (row.ultimo_exito && row.ultimo_exito.estado === 'persistencia_red_no_medida'
+        ? '<div class="health-muted">Red no medida</div>' : '') + '</td>' +
       counters(row.ultimo_intento) + '<td>' + history(row) + '</td></tr>';
   }
   function evaluation(e, empty) {
@@ -115,6 +120,7 @@
     const sources = lst(snapshot.fuentes);
     const count = (rows, state) => rows.filter(r => r.estado === state).length;
     const positives = groups.filter(r => r.estado === 'positivo' && r.edad_horas != null && !r.registro_antiguo).length;
+    const persistedUnknownNet = groups.filter(r => r.estado === 'persistencia_red_no_medida' && r.edad_horas != null && !r.registro_antiguo).length;
     const identified = sources.filter(r => r.ultimo_intento &&
       r.ultimo_intento.atribucion === 'id_explicito').length;
     const nominal = sources.filter(r => r.ultimo_intento &&
@@ -122,7 +128,8 @@
     const item = (label, n, hint, color = '') =>
       '<div class="stat-card ' + color + '"><div class="label">' + esc(label) +
       '</div><div class="value">' + number(n) + '</div><div class="sub">' + esc(hint) + '</div></div>';
-    return item('Reportes positivos no antiguos', positives, 'Ámbito lote/reporte, no cobertura de todas las fuentes', 'green') +
+    return item('Persistencia observada con red medida', positives, 'Reportes no antiguos, no cobertura de todas las fuentes', 'green') +
+      item('Persistencia con red no medida', persistedUnknownNet, 'Reportes no antiguos; no equivale a éxito completo', 'yellow') +
       item('Parcial o error', count(groups, 'parcial') + count(groups, 'error'), 'Último reporte de cada lote/reporte', 'yellow') +
       item('Lotes sin telemetría', count(groups, 'sin_telemetria'), 'No equivale a fallo') +
       item('Fuentes con reporte identificable', identified + nominal,

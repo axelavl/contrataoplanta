@@ -171,9 +171,10 @@ function aplicarRol() {
 
 // ── API helper ─────────────────────────────────────────────────
 async function api(endpoint, options = {}) {
+  const session = _creds;
   const opts = {
     ...options,
-    headers: { Authorization: _creds.header, 'Content-Type': 'application/json', ...(options.headers||{}) }
+    headers: { Authorization: session.header, 'Content-Type': 'application/json', ...(options.headers||{}) }
   };
   let r;
   try {
@@ -184,7 +185,7 @@ async function api(endpoint, options = {}) {
     // mensaje accionable: casi siempre el backend está caído o sin redeploy.
     throw new Error('No se pudo conectar con el servidor (backend caído, sin desplegar o CORS). Reintenta en un momento.');
   }
-  if (r.status === 401) { logout(); throw new Error('Sesión expirada'); }
+  if (r.status === 401) { if (_creds === session) logout(); throw new Error('Sesión expirada'); }
   if (r.status === 429) throw new Error('Rate limit: demasiados intentos. Espera 10 min.');
   if (!r.ok) {
     const txt = await r.text().catch(() => '');

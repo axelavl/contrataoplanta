@@ -87,6 +87,10 @@ def _safe_run(row: dict) -> dict:
     inicio = _iso(row.get("started_at"))
     fin = _iso(row.get("finished_at"))
     registro = _iso(row.get("ejecutado_en"))
+    # La migración histórica copió ejecutado_en a started_at sin finished_at.
+    # En ese caso sólo se conoce el momento de registro del resumen.
+    if not fin and inicio is not None and inicio == registro:
+        inicio = None
     marca = fin or registro or inicio
     tipo = ("fin_corrida" if fin else "registro_corrida" if registro
             else "inicio_corrida" if inicio else None)
@@ -98,23 +102,31 @@ def _safe_run(row: dict) -> dict:
     }
 
 
-def classify_report(report: dict) -> dict:
+def classify_report(report: dict, *, batch: bool = False) -> dict:
     """Contadores explícitos, sin elevar un cero o un legado incompleto a verde."""
     counts = {k: _count(report.get(v)) for k, v in COUNT_FIELDS.items()}
+    # PrecisionReport serializa errores_red=0 por defecto. Los adaptadores
+    # de lote no lo miden: el cero no prueba ausencia de fallas de red.
+    # Sólo un marcador explícito de medición habilita este contador.
+    if batch and report.get("errores_red_medidos") is not True:
+        counts["errores_red"] = None
     found, saved, refreshed, err, net = counts.values()
     positive = any(n is not None and n > 0 for n in (found, saved, refreshed))
     persisted = any(n is not None and n > 0 for n in (saved, refreshed))
     has_error = any(n is not None and n > 0 for n in (err, net))
     complete = all(n is not None for n in counts.values())
+    core_complete = all(n is not None for n in (found, saved, refreshed, err))
     if has_error:
         status = "parcial" if positive else "error"
+    elif batch and core_complete and net is None and persisted and found > 0:
+        status = "persistencia_red_no_medida"
     elif complete and persisted and found > 0:
         status = "positivo"  # persistencia reportada, sin errores registrados
     elif complete and persisted:
         status = "incompleto"  # guardadas/actualizadas con cero encontradas: inconsistente
-    elif complete and found > 0:
+    elif (complete or (batch and core_complete)) and found > 0 and not persisted:
         status = "sin_persistencia"
-    elif complete:
+    elif (complete or (batch and core_complete)) and found == saved == refreshed == err == 0:
         status = "sin_resultados"  # NO confirma que la fuente carezca de avisos
     elif any(n is not None for n in counts.values()):
         status = "incompleto"
@@ -137,7 +149,7 @@ def _source_eval(row: dict, now: datetime) -> dict:
 
 def _summarize(history: list[dict], now: datetime, *, conditional: str | None = None) -> dict:
     latest = history[0] if history else None
-    success = next((h for h in history if h["estado"] == "positivo"), None)
+    success = next((h for h in history if h["estado"] in {"positivo", "persistencia_red_no_medida"}), None)
     age = _age(latest.get("marca"), now) if latest else None
     return {
         "estado": latest["estado"] if latest else "sin_telemetria",
@@ -194,7 +206,7 @@ def build_health_snapshot(
             entry = {
                 "nombre_reporte": name,
                 "run_id": run["id"], "marca": run["marca"], "tipo_marca": run["tipo_marca"],
-                "estado_corrida": run["estado"], **classify_report(report),
+                "estado_corrida": run["estado"], **classify_report(report, batch=name in EXPECTED_BATCHES),
             }
             if name in EXPECTED_BATCHES:
                 entry["atribucion"] = "lote"

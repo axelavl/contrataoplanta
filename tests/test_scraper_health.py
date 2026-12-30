@@ -43,13 +43,16 @@ class HealthTest(unittest.TestCase):
         self.assertEqual(classify_report(report(found=2, refreshed=1, net=1))["estado"], "parcial")
 
     def test_legacy_timestamp_and_window_no_invented_start(self):
-        snap = build_health_snapshot([run(1, {"municipios": report(found=3, saved=1)})],
+        snap = build_health_snapshot([run(1, {"municipios": report(found=3, saved=1)},
+                                          started="2026-12-30T00:00:00-03:00")],
                                      [], [], now=NOW)
         self.assertIsNone(snap["corridas"][0]["inicio"])
         self.assertEqual(snap["corridas"][0]["registro"], "2026-12-30T03:00:00+00:00")
         municipio = next(r for r in snap["modulos"] if r["nombre"] == "municipios")
         self.assertEqual(municipio["ultimo_intento"]["tipo_marca"], "registro_corrida")
         self.assertEqual(municipio["ultimo_exito"]["run_id"], 1)
+        self.assertEqual(municipio["estado"], "persistencia_red_no_medida")
+        self.assertIsNone(municipio["ultimo_intento"]["errores_red"])
         self.assertFalse(municipio["registro_antiguo"])
         pdi = next(r for r in snap["modulos"] if r["nombre"] == "pdi (162)")
         self.assertEqual(pdi["estado"], "sin_telemetria")
@@ -58,6 +61,36 @@ class HealthTest(unittest.TestCase):
         specific = next(r for r in snap["modulos"] if r["nombre"] == "concursos específicos")
         self.assertEqual(specific["estado"], "sin_telemetria")
         self.assertIn("#398", specific["nota"])
+
+    def test_batch_default_zero_network_is_unknown_not_green(self):
+        for name in ("municipios", "empleospublicos.cl", "concursos específicos"):
+            snap = build_health_snapshot([run(1, {name: report(found=4, saved=2)})],
+                                         [], [], now=NOW)
+            row = next(r for r in snap["modulos"] if r["nombre"] == name)
+            self.assertEqual(row["estado"], "persistencia_red_no_medida")
+            self.assertIsNone(row["ultimo_intento"]["errores_red"])
+            self.assertEqual(row["ultimo_exito"]["run_id"], 1)
+        self.assertEqual(classify_report(report(), batch=True)["estado"], "sin_resultados")
+        self.assertEqual(classify_report(report(errors=2), batch=True)["estado"], "error")
+        self.assertEqual(classify_report(report(found=2, saved=1, errors=1), batch=True)["estado"], "parcial")
+        self.assertEqual(classify_report(report(found=2, saved=1), batch=True)["errores_red"], None)
+        measured = {**report(found=2, saved=1), "errores_red_medidos": True}
+        self.assertEqual(classify_report(measured, batch=True)["estado"], "positivo")
+        self.assertEqual(classify_report({**measured, "errores_red": 1}, batch=True)["estado"], "parcial")
+        self.assertEqual(classify_report({**measured, "errores_red_medidos": 1}, batch=True)["estado"],
+                         "persistencia_red_no_medida")
+
+    def test_backfilled_start_and_completed_status_do_not_prove_success(self):
+        r = run(1, {"municipios": report()}, started="2026-12-30T03:00:00Z")
+        r["status"] = "completed"
+        real = run(2, {}, started="2026-12-30T03:00:00Z", finished="2026-12-30T03:10:00Z")
+        snap = build_health_snapshot([real, r], [], [], now=NOW)
+        self.assertEqual(snap["corridas"][0]["inicio"], "2026-12-30T03:00:00+00:00")
+        self.assertIsNone(snap["corridas"][1]["inicio"])
+        self.assertEqual(snap["corridas"][1]["tipo_marca"], "registro_corrida")
+        row = next(m for m in snap["modulos"] if m["nombre"] == "municipios")
+        self.assertEqual(row["estado"], "sin_resultados")
+        self.assertIsNone(row["ultimo_exito"])
 
     def test_latest_failure_does_not_erase_previous_confirmed_persistence(self):
         records = [run(3, {"x": report(net=1)}),
@@ -74,7 +107,7 @@ class HealthTest(unittest.TestCase):
                                    when="2026-12-28T03:00:00Z")]
         snap = build_health_snapshot(records, [], [], now=NOW)
         row = next(r for r in snap["modulos"] if r["nombre"] == "buk.cl")
-        self.assertEqual(row["estado"], "positivo")
+        self.assertEqual(row["estado"], "persistencia_red_no_medida")
         self.assertTrue(row["registro_antiguo"])
         self.assertEqual(row["ultimo_intento"]["run_id"], 2)
 
