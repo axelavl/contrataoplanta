@@ -809,6 +809,9 @@ REGION_MAP: dict[str, str] = {
 def normalizar_region(raw: str | None) -> str | None:
     if not raw:
         return None
+    from normalization.regiones_chile import region_chile
+    if canonica := region_chile(raw):
+        return canonica
     limpio = normalizar_texto(raw)
     for clave in sorted(REGION_MAP.keys(), key=len, reverse=True):
         if clave in limpio:
