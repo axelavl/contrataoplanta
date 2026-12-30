@@ -8,6 +8,7 @@ import json
 import logging
 import unicodedata
 from datetime import datetime, date
+from urllib.parse import urlparse
 from typing import Optional
 
 from sqlalchemy import (
@@ -153,6 +154,19 @@ def normalizar_datos_oferta(datos: dict) -> dict:
 
 
 # ── Operaciones principales ──────────────────────────────────────────────────
+def _region_no_geografica_fiscalia(datos: dict) -> str | None:
+    """Permite quitar únicamente el literal ECOH al releer la misma ficha oficial."""
+    if (datos.get("region") or datos.get("region_no_geografica") != "Equipo ECOH"
+            or datos.get("institucion_id") != 146):
+        return None
+    p = urlparse(str(datos.get("url_original") or ""))
+    if (p.scheme == "https" and p.hostname == "fiscaliadechile.trabajando.cl"
+            and p.path.startswith("/offers/detail/")
+            and p.path.removeprefix("/offers/detail/").isdigit()):
+        return "Equipo ECOH"
+    return None
+
+
 def upsert_oferta(db: Session, datos: dict) -> tuple[bool, bool]:
     """
     Inserta o actualiza una oferta.
@@ -185,6 +199,7 @@ def upsert_oferta(db: Session, datos: dict) -> tuple[bool, bool]:
         datos["renta_bruta_min"] = intake_view.get("renta_bruta_min")
         datos["renta_bruta_max"] = intake_view.get("renta_bruta_max")
 
+    region_descartar = _region_no_geografica_fiscalia(datos)
     datos = normalizar_datos_oferta(datos)
     datos.setdefault("institucion_id", None)  # FK a instituciones; NULL si no aplica
     datos.setdefault("url_bases", None)
@@ -300,7 +315,11 @@ def upsert_oferta(db: Session, datos: dict) -> tuple[bool, bool]:
                     area_profesional    = COALESCE(NULLIF(:area_profesional, ''), area_profesional),
                     tipo_cargo          = COALESCE(NULLIF(:tipo_cargo, ''), tipo_cargo),
                     nivel               = COALESCE(NULLIF(:nivel, ''), nivel),
-                    region              = COALESCE(NULLIF(:region, ''), region),
+                    region              = CASE
+                        WHEN NULLIF(:region, '') IS NOT NULL THEN :region
+                        WHEN CAST(:region_descartar AS TEXT) IS NOT NULL
+                         AND LOWER(BTRIM(region)) = LOWER(BTRIM(CAST(:region_descartar AS TEXT))) THEN NULL
+                        ELSE region END,
                     ciudad              = COALESCE(NULLIF(:ciudad, ''), ciudad),
                     renta_bruta_min     = COALESCE(:renta_bruta_min, renta_bruta_min),
                     renta_bruta_max     = COALESCE(:renta_bruta_max, renta_bruta_max),
@@ -331,6 +350,7 @@ def upsert_oferta(db: Session, datos: dict) -> tuple[bool, bool]:
                 "tipo_cargo": datos.get("tipo_cargo"),
                 "nivel": datos.get("nivel"),
                 "region": datos.get("region"),
+                "region_descartar": region_descartar,
                 "ciudad": datos.get("ciudad"),
                 "renta_bruta_min": datos.get("renta_bruta_min"),
                 "renta_bruta_max": datos.get("renta_bruta_max"),
@@ -480,6 +500,9 @@ def registrar_log(
 
 def normalizar_region(texto: str) -> str:
     """Normaliza nombres de regiones al estándar del sistema."""
+    from normalization.regiones_chile import region_chile
+    if canonica := region_chile(texto):
+        return canonica
     MAPA = {
         "metropolitana":        "Metropolitana de Santiago",
         "rm":                   "Metropolitana de Santiago",
