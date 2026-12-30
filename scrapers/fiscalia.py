@@ -269,14 +269,16 @@ def _parsear_renta(valor: str) -> int | None:
 
 
 # ── Parseo (puro, testeable sin red) ─────────────────────────────────────────
-def _region_desde_fiscalia(fiscalia: str) -> str:
-    f = limpiar_texto(fiscalia)
-    if not f:
-        return FUENTE["region"]
-    if f.lower().startswith("metropolitana") or "nacional" in f.lower():
-        return ("Metropolitana de Santiago"
-                if f.lower().startswith("metropolitana") else "Nacional")
-    return normalizar_region(_RE_ORDINAL.sub("", f)) or _RE_ORDINAL.sub("", f)
+def _region_desde_fiscalia(fiscalia: str) -> str | None:
+    from normalization.regiones_chile import region_chile
+    f = _RE_ORDINAL.sub("", limpiar_texto(fiscalia))
+    if f.lower() in ("metropolitana centro norte", "metropolitana oriente",
+                     "metropolitana occidente", "metropolitana sur"):
+        return "Metropolitana de Santiago"
+    if f.lower() in ("nacional", "fiscalía nacional", "fiscalia nacional"):
+        return "Nacional"
+    # ECOH y otras unidades operativas no son una región geográfica.
+    return region_chile(f)
 
 
 def _fecha_ddmmyyyy(s: str) -> date | None:
@@ -389,6 +391,9 @@ def construir_oferta(o: dict[str, Any],
         "tipo_cargo": tipo_cargo,
         "nivel": nivel,
         "region": _region_desde_fiscalia(fiscalia),
+        # Marca de corrección en la misma URL: no borrar una región válida
+        # previa cuando el nuevo origen no informa ubicación.
+        "region_no_geografica": "Equipo ECOH" if fiscalia.casefold() == "equipo ecoh" else None,
         "ciudad": ciudad,
         "renta_bruta_min": renta_bruta,
         "renta_bruta_max": renta_bruta,
@@ -510,7 +515,7 @@ def ejecutar(dry_run=False, verbose=False, max_results=None,
                 renta = datos.get("renta_texto") or "sin renta"
                 ciudad = datos.get("ciudad") or ""
                 print(f"  [FISCALIA] {datos['cargo'][:38]:38} | "
-                      f"{datos['region'][:20]:20} | {renta:>20} "
+                      f"{(datos.get('region') or 'Sin región')[:20]:20} | {renta:>20} "
                       f"| cierre: {datos['fecha_cierre']}")
                 if verbose:
                     print(f"      {datos['url_original']}"
