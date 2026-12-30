@@ -344,6 +344,7 @@ class EmpleosPublicosScraper(BaseScraper):
 
     def parse_oferta(self, raw: dict[str, Any]) -> dict[str, Any] | None:
         raw = dict(raw)
+        raw["region"] = self._region_ep(raw.get("region"), raw.get("ciudad"))
         raw["institucion_id"] = raw.get("institucion_id") or self.match_institucion_id(
             raw.get("institucion_nombre")
         )
@@ -358,6 +359,12 @@ class EmpleosPublicosScraper(BaseScraper):
         # Acumular la versión homologada al esquema estándar (no afecta BD)
         self.filas_estandar.append(self.a_esquema_estandar(raw))
         return self.normalize_offer(raw)
+
+    @staticmethod
+    def _region_ep(region, ciudad=None):
+        """Preferir la región explícita; si no hay, comuna verificada exacta."""
+        from normalization.regiones_chile import region_chile, region_por_comuna
+        return region_chile(region) or normalize_region(region) or region_por_comuna(ciudad)
 
     # ── Homologación al esquema estándar de la sesión ───────────────────────
     @staticmethod
@@ -551,6 +558,7 @@ class EmpleosPublicosScraper(BaseScraper):
         tipo = normalize_tipo_contrato(registro.get("Tipo de Vacante"))
         renta_min = self._parse_renta_api(registro.get("Renta Bruta"))
         area = truncate(html_unescape(clean_text(registro.get("Área de Trabajo"))), 200)
+        ciudad = truncate(html_unescape(clean_text(registro.get("Ciudad"))), 120)
 
         return {
             "id_externo": self._extraer_id_externo(url),
@@ -560,8 +568,8 @@ class EmpleosPublicosScraper(BaseScraper):
             "descripcion": None,
             "requisitos": None,
             "tipo_contrato": tipo,
-            "region": normalize_region(registro.get("Región")),
-            "ciudad": truncate(html_unescape(clean_text(registro.get("Ciudad"))), 120),
+            "region": self._region_ep(registro.get("Región"), ciudad),
+            "ciudad": ciudad,
             "renta_bruta_min": renta_min,
             "renta_bruta_max": None,
             "renta_texto": self._renta_texto_api(renta_min),
@@ -952,8 +960,9 @@ class EmpleosPublicosScraper(BaseScraper):
             or self._extraer_tipo_desde_texto(metadata.get("condiciones"))
             or resultado.get("tipo_contrato")
         )
-        resultado["region"] = metadata.get("region") or resultado.get("region")
         resultado["ciudad"] = metadata.get("ciudad") or resultado.get("ciudad")
+        resultado["region"] = self._region_ep(
+            metadata.get("region") or resultado.get("region"), resultado.get("ciudad"))
         resultado["jornada"] = metadata.get("jornada") or self._extraer_jornada(
             metadata.get("condiciones")
         )
