@@ -185,22 +185,29 @@ def _region_desde_tarjeta(texto: str) -> str | None:
 # JS que corre en el navegador: una tarjeta por aviso, campos limpios.
 _EXTRACT_JS = r"""
 () => {
-  const links = Array.from(document.querySelectorAll('a[href*="/empleos/"]'))
-    .filter(a => /-\d+\.html$/.test(a.getAttribute('href') || ''));
+  const jobLink = a => /-\d+\.html$/.test(a.getAttribute('href') || '');
+  const links = Array.from(document.querySelectorAll('a[href*="/empleos/"]')).filter(jobLink);
   const seen = new Set();
   const out = [];
+  const visible = node => (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
+  const titleSelectors = '[itemprop="title"], [data-testid*="job-title" i], h1, h2, h3, h4';
   for (const a of links) {
     const href = a.getAttribute('href');
     if (seen.has(href)) continue;
     seen.add(href);
-    // Subir hasta el contenedor de la tarjeta (texto sustancial).
     let card = a, node = a;
-    for (let k = 0; k < 6; k++) {
-      if ((node.textContent || '').length > 200) { card = node; break; }
-      node = node.parentElement;
-      if (!node) break;
+    for (let k = 0; k < 6 && node; k++, node = node.parentElement) {
+      // No tomar un contenedor padre que incluye un segundo aviso.
+      const urls = Array.from(node.querySelectorAll('a[href*="/empleos/"]'))
+        .filter(jobLink).map(link => link.getAttribute('href'));
+      if (urls.some(other => other !== href)) break;
+      card = node;
+      if (visible(node).length > 200) break;
     }
-    out.push({ href, text: (card.textContent || '').replace(/\s+/g, ' ').trim() });
+    // El encabezado de la ficha es preferible a todo el texto corrido.
+    const titleNode = a.querySelector(titleSelectors) || card.querySelector(titleSelectors);
+    const title = titleNode ? visible(titleNode) : '';
+    out.push({href, title, text: visible(card)});
   }
   return out;
 }
@@ -223,7 +230,7 @@ def _abrir_navegador(pw):
 
 
 def _fetch_cards(page, perfil_url: str) -> list[dict[str, str]]:
-    """Renderiza el perfil y devuelve tarjetas crudas [{href, text}]."""
+    """Renderiza el perfil y devuelve tarjetas crudas [{href, title, text}]."""
     try:
         page.goto(perfil_url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT)
     except Exception as exc:
@@ -252,24 +259,55 @@ def _parsear_renta(texto: str) -> int | None:
     return None
 
 
-def _titulo_desde_tarjeta(texto: str, empresa: str) -> str:
-    """Quita el prefijo de antigüedad y deja el título (hasta el nombre empresa).
+_RE_ANTIGUEDAD = re.compile(
+    r"^\s*(?:Publicado|Actualizado)\s+(?:hace\s+)?(?:m[aá]s\s+de\s+)?"
+    r"(?:\d+\s*(?:minutos?|horas?|d[ií]as?|semanas?|mes(?:es)?|a[nñ]os?)|hoy|ayer)\s*",
+    re.I)
+_RE_TVN_BLOQUE_CORPORATIVO = re.compile(
+    r"televisi[oó]n\s+nacional\s+de\s+chile"
+    r"(?=\s*es\s+la\s+televisi[oó]n\s+p[uú]blica\s+de\s+chile)", re.I)
 
-    Los avisos del sector público en Laborum llevan el título en MAYÚSCULAS y la
-    antigüedad en minúsculas ("Publicado hace 3 días", "Actualizado hace más de
-    15 días", "Actualizado hace 7 horas"). Se elimina el prefijo
-    Publicado/Actualizado + toda la corrida de caracteres no-mayúsculos hasta la
-    primera mayúscula (inicio real del título). Robusto ante todas las variantes
-    de antigüedad sin enumerarlas.
-    """
-    t = re.sub(r"^\s*(?:Publicado|Actualizado)\b[^A-ZÁÉÍÓÚÑ]*", "", texto).strip()
-    # Etiquetas que a veces preceden al título.
-    t = re.sub(r"^(?:Alta revisi[oó]n de perfiles|M[uú]ltiples vacantes|"
-               r"\d+\s+vacantes?(?:\s+disponibles?)?)\s*", "", t, flags=re.I).strip()
-    if empresa and empresa in t:
-        t = t.split(empresa, 1)[0].strip()
-    t = limpiar_texto(t)
-    return t[:300] if len(t) >= 3 else limpiar_texto(texto)[:300]
+
+def _quitar_prefijos(texto: str) -> str:
+    t = _RE_ANTIGUEDAD.sub("", texto).strip()
+    return re.sub(r"^(?:Alta revisi[oó]n de perfiles|M[uú]ltiples vacantes|"
+                  r"\d+\s+vacantes?(?:\s+disponibles?)?)\s*", "", t,
+                  flags=re.I).strip()
+
+
+def _separar_tarjeta(texto: str, empresa: str) -> tuple[str, str]:
+    t = _quitar_prefijos(texto)
+    # La tarjeta real de TVN imprime el alias sin separador entre cargo,
+    # empresa y presentación corporativa. Cortar solo la frontera explícita
+    # alias + inicio de presentación, nunca una mención del nombre en el cargo.
+    if empresa == PERFILES[280]["nombre"] and (m := _RE_TVN_BLOQUE_CORPORATIVO.search(t)):
+        if m.start() >= 3:
+            return t[:m.start()].strip(), t[m.end():].strip()
+    # Formato de tarjeta con nombre canónico separado y texto a continuación.
+    if empresa:
+        coincidencias = list(re.finditer(r"\s+" + re.escape(empresa) + r"\s+", t))
+        if len(coincidencias) == 1:
+            m = coincidencias[0]
+            if m.start() >= 3 and t[m.end():].strip():
+                return t[:m.start()].strip(), t[m.end():].strip()
+    return t, texto
+
+
+def _titulo_desde_tarjeta(texto: str, empresa: str, titulo_semantico: str = "") -> str:
+    """Prioriza título del DOM; respaldo de frontera de empresa acreditada."""
+    t = limpiar_texto(titulo_semantico)
+    if t and 3 <= len(t) <= 500 and not re.fullmatch(
+        r"(?:ver\s+(?:oferta|aviso|detalle)|postular|postula|empleos?|ofertas?)", t, re.I
+    ) and t != empresa and not (
+        empresa == PERFILES[280]["nombre"]
+        and re.fullmatch(r"televisi[oó]n\s+nacional\s+de\s+chile", t, re.I)
+    ):
+        # Si el supuesto encabezado contiene todo el bloque corporativo,
+        # tratarlo como texto corrido. Si solo menciona TVN, conservarlo.
+        if not _RE_TVN_BLOQUE_CORPORATIVO.search(t):
+            return t
+    titulo, _ = _separar_tarjeta(texto, empresa)
+    return limpiar_texto(titulo)[:500] if len(titulo) >= 3 else ""
 
 
 def parsear_tarjeta(card: dict[str, str], empresa: dict[str, Any],
@@ -285,13 +323,16 @@ def parsear_tarjeta(card: dict[str, str], empresa: dict[str, Any],
         return None
 
     nombre_emp = empresa["nombre"]
-    titulo = _titulo_desde_tarjeta(texto, nombre_emp)
+    titulo = _titulo_desde_tarjeta(texto, nombre_emp, card.get("title") or "")
+    if not titulo:
+        return None
 
-    # Cuerpo = lo que sigue al nombre de la empresa (descripción + requisitos).
-    cuerpo = texto
-    if nombre_emp in texto:
-        partes = texto.split(nombre_emp)
-        cuerpo = partes[-1].strip() if len(partes) > 1 else texto
+    # Usar la misma frontera comprobada del título para recuperar el cuerpo.
+    _, cuerpo = _separar_tarjeta(texto, nombre_emp)
+    if cuerpo == texto:
+        t = _quitar_prefijos(texto)
+        if t.startswith(titulo):
+            cuerpo = t[len(titulo):].strip()
 
     descripcion, requisitos = cuerpo, None
     if mr := re.search(r"Requisitos\s*:?", cuerpo, re.I):
