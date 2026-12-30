@@ -55,6 +55,9 @@ class HealthTest(unittest.TestCase):
         self.assertEqual(pdi["estado"], "sin_telemetria")
         self.assertIsNone(pdi["ultimo_intento"])
         self.assertIsNone(pdi["ultimo_exito"])
+        specific = next(r for r in snap["modulos"] if r["nombre"] == "concursos específicos")
+        self.assertEqual(specific["estado"], "sin_telemetria")
+        self.assertIn("#398", specific["nota"])
 
     def test_latest_failure_does_not_erase_previous_confirmed_persistence(self):
         records = [run(3, {"x": report(net=1)}),
