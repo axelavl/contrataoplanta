@@ -41,7 +41,8 @@ def test_sanpedro_descubre_y_deduplica_por_codigo_no_vacantes():
     assert len({o["cargo"] for o in ofertas}) == 2  # llave dedup difusa
     assert len({o["id_externo"] for o in ofertas}) == 2
     assert all(o["fecha_cierre"] == date(2027, 1, 4) and o["horas_semanales"] == 44
-               and o["tipo_cargo"] == "planta" for o in ofertas)
+               and o["tipo_cargo"] is None for o in ofertas)
+    assert all("Cargos titulares con contrato indefinido" in o["descripcion"] for o in ofertas)
     assert all(o["url_bases"] == SPA + "archivo/bases/" for o in ofertas)
     assert c.parse_sanpedro(SPA_HTML.replace("insignia abierta", "insignia cerrada"), SPA, AHORA) == []
     assert c.parse_sanpedro(SPA_HTML, SPA, datetime(2027, 1, 5, tzinfo=c.CHILE)) == []
