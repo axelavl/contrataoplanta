@@ -138,7 +138,7 @@ def refrescar_alias(execute, alias, datos):
             area_profesional = COALESCE(NULLIF(area_profesional, ''), NULLIF(:area, '')),
             tipo_cargo = COALESCE(NULLIF(tipo_cargo, ''), NULLIF(:tipo_cargo, '')),
             tipo_contrato = COALESCE(NULLIF(tipo_contrato, ''), NULLIF(:tipo_contrato, '')),
-            grado_eus = COALESCE(grado_eus, :grado),
+            grado_eus = COALESCE(grado_eus, CAST(:grado AS TEXT)),
             nivel = COALESCE(NULLIF(nivel, ''), NULLIF(:nivel, '')),
             ciudad = COALESCE(NULLIF(ciudad, ''), NULLIF(:ciudad, '')),
             numero_vacantes = COALESCE(numero_vacantes, :vacantes),
