@@ -417,7 +417,15 @@ def _get_unap(session, url: str, *, perfil: bool = False):
                     destino = r.headers.get("Location")
                     if not destino or salto == 3:
                         return None
-                    url = urljoin(url, destino)
+                    siguiente = urljoin(url, destino)
+                    if not _url_unap(url, siguiente, perfil=perfil):
+                        return None
+                    # No sustituir un perfil por otro PDF del mismo directorio.
+                    anterior, nueva = urlsplit(url), urlsplit(siguiente)
+                    if (unquote(anterior.path) != unquote(nueva.path)
+                            or (anterior.scheme == "https" and nueva.scheme != "https")):
+                        return None
+                    url = siguiente
                     continue
                 if r.status_code != 200:
                     return None
