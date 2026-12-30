@@ -72,6 +72,9 @@ class HealthTest(unittest.TestCase):
             self.assertEqual(row["ultimo_exito"]["run_id"], 1)
         self.assertEqual(classify_report(report(), batch=True)["estado"], "sin_resultados")
         self.assertEqual(classify_report(report(errors=2), batch=True)["estado"], "error")
+        self.assertEqual(classify_report(report(net=2), batch=True)["estado"], "error")
+        self.assertEqual(classify_report(report(net=2), batch=True)["errores_red"], 2)
+        self.assertEqual(classify_report(report(found=2, saved=1, net=2), batch=True)["estado"], "parcial")
         self.assertEqual(classify_report(report(found=2, saved=1, errors=1), batch=True)["estado"], "parcial")
         self.assertEqual(classify_report(report(found=2, saved=1), batch=True)["errores_red"], None)
         measured = {**report(found=2, saved=1), "errores_red_medidos": True}

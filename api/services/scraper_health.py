@@ -107,8 +107,9 @@ def classify_report(report: dict, *, batch: bool = False) -> dict:
     counts = {k: _count(report.get(v)) for k, v in COUNT_FIELDS.items()}
     # PrecisionReport serializa errores_red=0 por defecto. Los adaptadores
     # de lote no lo miden: el cero no prueba ausencia de fallas de red.
-    # Sólo un marcador explícito de medición habilita este contador.
-    if batch and report.get("errores_red_medidos") is not True:
+    # Sólo un marcador explícito habilita un cero; un positivo explícito
+    # sí es evidencia de error y nunca debe ocultarse.
+    if batch and report.get("errores_red_medidos") is not True and counts["errores_red"] == 0:
         counts["errores_red"] = None
     found, saved, refreshed, err, net = counts.values()
     positive = any(n is not None and n > 0 for n in (found, saved, refreshed))
