@@ -237,8 +237,8 @@ def upsert_oferta(db: Session, datos: dict) -> tuple[bool, bool]:
 
     params_extra = {"dedup_hash": dedup_hash, "renta_regional": renta_regional_json}
 
+    from scrapers.identidad_trabajando import identidad, resolver_aliases, refrescar_alias, mismo_cargo, IdentidadOcupada
     try:
-        from scrapers.identidad_trabajando import identidad, resolver_aliases, refrescar_alias, mismo_cargo
         identidad_ats = identidad(datos.get("url_original"))
         if identidad_ats and datos.get("institucion_id"):
             ejecutar = lambda sql, params: db.execute(text(sql), params)
@@ -392,6 +392,13 @@ def upsert_oferta(db: Session, datos: dict) -> tuple[bool, bool]:
             })
             db.commit()
             return False, True
+    except IdentidadOcupada:
+        db.rollback()
+        # La sesión por fuente conserva el diagnóstico hasta el cierre.
+        if hasattr(db, "info"):
+            db.info["contencion_trabajando"] = True
+        logger.info("Identidad ATS ocupada; no insertar ni cerrar por ausencia")
+        raise
     except Exception:
         db.rollback()
         raise
@@ -412,7 +419,7 @@ def marcar_ofertas_cerradas(db: Session, fuente_id: int, urls_activas: list[str]
     es no-op en sesión sana y rescata sesiones rotas. Sin esto, todo el run
     aborta con la cleanup en cascada.
     """
-    if not urls_activas:
+    if not urls_activas or getattr(db, "info", {}).get("contencion_trabajando", False):
         return 0
 
     hashes_activos = [url_a_hash(u) for u in urls_activas]
@@ -437,10 +444,15 @@ def marcar_ofertas_cerradas(db: Session, fuente_id: int, urls_activas: list[str]
     try:
         # Vistas en un alias válido cuentan para el cierre por ausencia:
         # el INSERT/UPDATE puede haber preservado el hash de otro alias.
-        from scrapers.identidad_trabajando import hashes_aliases_vistos
-        hashes_activos.extend(hashes_aliases_vistos(
-            lambda sql, params: db.execute(text(sql), params), fuente_id, urls_activas
-        ))
+        from scrapers.identidad_trabajando import hashes_aliases_vistos, IdentidadOcupada
+        try:
+            hashes_activos.extend(hashes_aliases_vistos(
+                lambda sql, params: db.execute(text(sql), params), fuente_id, urls_activas
+            ))
+        except IdentidadOcupada:
+            db.rollback()
+            logger.info("Omitir cierre por ausencia: captura ATS concurrente")
+            return 0
         # Identificación de las filas de la fuente, en orden de precisión:
         #   1. institucion_id (scrapers que lo setean, p.ej. empleos_publicos);
         #   2. fuente_id (ids del catálogo presentes en `fuentes`);
