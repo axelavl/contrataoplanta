@@ -280,6 +280,14 @@
   }
   .run-inst-opcion:last-child { border-bottom: 0; }
   .run-inst-opcion:hover, .run-inst-opcion:focus { background: var(--bg); }
+  .health-muted { color: var(--muted); font-size: 11px; margin-top: 3px; }
+  .health-number { text-align: right; font-variant-numeric: tabular-nums; }
+  .health-history { max-width: 650px; overflow: auto; max-height: 280px; margin-top: 8px; }
+  .health-history td, .health-history th { font-size: 11px; padding: 5px; }
+  .health-note { line-height: 1.6; color: var(--muted); font-size: 12px; margin: 8px 0 16px; }
+  .health-section { margin: 24px 0 10px; }
+  .health-section h3 { font-size: 14px; margin-bottom: 8px; }
+  .health-pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
 </style>
 </head>
 <body>
@@ -321,6 +329,7 @@
     <button data-tab="revision">🔍 Revisión</button>
     <button data-tab="cursos">🎓 Cursos</button>
     <div class="sidebar-group-label">Recolección</div>
+    <button data-tab="scraper-health">🟢 Salud scrapers</button>
     <button data-tab="scrapers">🤖 Historial</button>
     <button data-tab="fuentes">🏛️ Instituciones</button>
     <button data-tab="acciones">⚡ Herramientas</button>
@@ -649,6 +658,89 @@
           </tbody>
         </table>
       </div>
+    </div>
+
+    <!-- Salud de scrapers (telemetría autenticada, sólo lectura) -->
+    <div class="tab-panel" id="tab-scraper-health">
+      <div class="section-header">
+        <h2>Salud de scrapers</h2>
+        <button class="btn btn-ghost btn-sm" data-action="load-scraper-health">↻ Actualizar diagnóstico</button>
+      </div>
+      <p class="health-note" id="health-window" role="status" aria-live="polite">Consulta la telemetría de las corridas.</p>
+      <div class="filters">
+        <label for="health-limit">Ventana de corridas</label>
+        <select id="health-limit" data-change="health-reload">
+          <option value="10">Últimas 10</option>
+          <option value="20" selected>Últimas 20</option>
+          <option value="50">Últimas 50</option>
+        </select>
+        <input id="health-search" type="search" aria-label="Buscar módulo, ID o fuente" placeholder="Buscar módulo, ID o fuente" data-input="health-filter">
+        <select id="health-state" aria-label="Filtrar por señal operativa" data-change="health-filter">
+          <option value="">Todos los estados</option>
+          <option value="positivo">Persistencia observada (red medida; nominal si aplica)</option>
+          <option value="persistencia_red_no_medida">Persistencia · red no medida</option>
+          <option value="parcial">Parcial</option>
+          <option value="error">Error registrado</option>
+          <option value="sin_resultados">0 resultados sin confirmar</option>
+          <option value="sin_persistencia">Encontró, no persistió</option>
+          <option value="incompleto">Telemetría incompleta</option>
+          <option value="sin_telemetria">Sin telemetría</option>
+          <option value="evaluacion_sin_extraccion">Evaluación sin extracción</option>
+        </select>
+      </div>
+      <div class="stats-grid" id="health-summary"></div>
+      <p class="health-note">
+        <span class="pill green">Positivo</span> persistencia con contadores completos, sin errores registrados;
+        <span class="pill yellow">Persistencia · red no medida</span> lotes con persistencia y cero errores registrados, sin medir red;<br>
+        <span class="pill yellow">Parcial/incompleto</span> resultados y errores, o información insuficiente;
+        <span class="pill red">Error</span> error registrado;
+        <span class="pill gray">Indeterminado</span> sin telemetría o cero resultados no confirmado.
+        Cero nuevas con actualizaciones es distinto de cero resultados. La cobertura total no se deduce de estos datos.
+      </p>
+      <p class="health-note">
+        Último intento y último resultado positivo se refieren al reporte dentro de la ventana; la hora indicada es la de su corrida
+        (no de cada módulo). Una corrida antigua no constituye por sí sola un fallo. Los reportes agrupados no se reparten por fuente;
+        coincidencia por nombre literal sin ID se presenta como nominal (amarillo aunque reporte persistencia). Evaluación y clasificación del catálogo no prueban ejecución.
+        El histórico actual no confirma explícitamente ausencia de ofertas; por eso los ceros no figuran como éxitos.
+        Un guion en errores de red significa que no se midieron o no se informaron. El estado global no acredita éxito por módulo.
+        En corridas legacy cuyo inicio fue rellenado con la hora de registro y no tienen fin, el inicio se muestra desconocido.
+      </p>
+      <p class="health-note" id="health-notice" role="status" aria-live="polite"></p>
+      <section class="health-section" aria-labelledby="health-modules-title">
+        <h3 id="health-modules-title">Módulos, lotes y reportes no atribuidos</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Módulo/reporte</th><th>Señal</th><th>Último intento registrado</th><th>Último positivo</th>
+              <th>Encontradas</th><th>Guardadas</th><th>Actual.</th><th>Errores</th><th>Errores red</th><th>Historial</th></tr></thead>
+            <tbody id="health-modules-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="health-section" aria-labelledby="health-sources-title">
+        <h3 id="health-sources-title">Fuentes del catálogo — evidencia atribuible y evaluación</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Fuente</th><th>Señal</th><th>Último intento registrado</th><th>Último positivo</th>
+              <th>Encontradas</th><th>Guardadas</th><th>Actual.</th><th>Errores</th><th>Errores red</th><th>Última evaluación</th><th>Historial</th></tr></thead>
+            <tbody id="health-sources-tbody"></tbody>
+          </table>
+        </div>
+        <div class="health-pager">
+          <span id="health-source-page" role="status" aria-live="polite"></span>
+          <button class="btn btn-ghost btn-sm" id="health-source-prev" data-action="health-source-prev" disabled>← Anterior</button>
+          <button class="btn btn-ghost btn-sm" id="health-source-next" data-action="health-source-next" disabled>Siguiente →</button>
+        </div>
+      </section>
+      <section class="health-section" aria-labelledby="health-runs-title">
+        <h3 id="health-runs-title">Corridas de la ventana</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>ID corrida</th><th>Inicio registrado</th><th>Fin registrado</th><th>Registro legacy</th>
+              <th>Estado global</th><th>Modo</th><th>Duración (s)</th><th>Reportes</th></tr></thead>
+            <tbody id="health-runs-tbody"></tbody>
+          </table>
+        </div>
+      </section>
     </div>
 
     <!-- Scrapers -->
@@ -1349,6 +1441,7 @@
 <div id="toast"></div>
 
 <script src="/ads-config.js" defer></script>
-<script src="/gestion.js?v=20261229" defer></script>
+<script src="/gestion-scraper-health.js?v=20261230-red-no-medida" defer></script>
+<script src="/gestion.js?v=20261230-scraper-health-red-no-medida" defer></script>
 </body>
 </html>

@@ -1393,6 +1393,51 @@ def admin_scraper_runs(
     return rows
 
 
+@router.get(f"/api/{ADMIN_PATH}/scraper-health", tags=["admin"])
+def admin_scraper_health(
+    response: Response,
+    limit: int = Query(20, ge=1, le=50),
+    _user: str = Depends(_verify_admin_jwt),
+) -> dict[str, Any]:
+    """Telemetría privada de solo lectura; sin suponer cero para campos ausentes."""
+    from api.services.scraper_health import build_health_snapshot
+
+    response.headers["Cache-Control"] = "no-store, private"
+    response.headers["Vary"] = "Authorization"
+    cols = _table_columns("scraper_runs")
+    # Las corridas legacy sólo tenían ejecutado_en (registro del resumen).
+    # No coalescerlo a started_at: no es una hora real de inicio.
+    fields = ("started_at", "finished_at", "ejecutado_en", "status",
+              "run_mode", "duracion_segundos", "detalle")
+    selected = ", ".join(c if c in cols else f"NULL AS {c}" for c in fields)
+    ordering = _coalesce_present(cols, ("finished_at", "ejecutado_en", "started_at"))
+    if ordering == "NULL":
+        ordering = "id"
+    rows = execute_fetch_all(
+        f"SELECT id, {selected} FROM scraper_runs "
+        f"ORDER BY {ordering} DESC NULLS LAST, id DESC LIMIT %s", [limit],
+    )
+    # Reutilizar exactamente el catálogo y las evaluaciones autorizadas que ya
+    # muestra Gestión. Un fallo de esas lecturas no oculta los reportes.
+    catalog_ok = True
+    evaluations_ok = True
+    try:
+        catalog = admin_scraper_catalog(_user=_user)
+        catalog_ok = bool(catalog)
+    except Exception:
+        catalog, catalog_ok = [], False
+        logger.warning("Salud scrapers: catálogo no disponible")
+    try:
+        evaluations = admin_evaluaciones(decision=None, limit=1000, _user=_user)
+    except Exception:
+        evaluations, evaluations_ok = [], False
+        logger.warning("Salud scrapers: evaluaciones no disponibles")
+    return build_health_snapshot(
+        rows, catalog, evaluations, limit=limit,
+        catalog_available=catalog_ok, evaluations_available=evaluations_ok,
+    )
+
+
 @router.get(f"/api/{ADMIN_PATH}/scraper-runs/{{run_id}}", tags=["admin"])
 def admin_scraper_run_detalle(
     run_id: int,
