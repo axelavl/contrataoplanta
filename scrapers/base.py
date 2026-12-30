@@ -2086,6 +2086,11 @@ class LegacyBaseScraper(abc.ABC):
                                     continue
                             exists = self._oferta_exists(cursor, normalized["url_oferta"])
                             cursor.execute(self._offer_upsert_sql(), self._offer_params(normalized))
+                            if identidad(normalized["url_oferta"]) and cursor.rowcount == 0:
+                                cursor.execute("RELEASE SAVEPOINT oferta_sp")
+                                stats["descartadas"] += 1
+                                self.logger.warning("Identidad Trabajando incompatible; omitir aviso")
+                                continue
                         cursor.execute("RELEASE SAVEPOINT oferta_sp")
                         if exists:
                             stats["actualizadas"] += 1
@@ -2776,6 +2781,7 @@ class LegacyBaseScraper(abc.ABC):
             lugar_desempenio = COALESCE(EXCLUDED.lugar_desempenio, ofertas.lugar_desempenio),
             fecha_scraped = NOW(),
             fecha_actualizado = NOW()
+        WHERE NOT %(ats_identity)s OR ofertas.institucion_id = EXCLUDED.institucion_id
         """
 
     def _offer_params(self, offer: dict[str, Any]) -> dict[str, Any]:
@@ -2794,6 +2800,8 @@ class LegacyBaseScraper(abc.ABC):
             "renta_tipo": None,
         }
         params = sanear_oferta({**defaults, **offer})
+        from scrapers.identidad_trabajando import identidad
+        params["ats_identity"] = bool(identidad(params.get("url_oferta")))
         # Área: la que trae el scraper (p. ej. metadato oficial del portal) o,
         # si no hay, la del clasificador común (cargo + requisitos).
         if not params.get("area_profesional"):
