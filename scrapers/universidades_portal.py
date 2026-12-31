@@ -5,12 +5,12 @@ EmpleoEstado.cl — Scraper de concursos de universidades con PORTAL PROPIO
 MODOS (verificados 06/2026):
   unap_sispartime  Portal SISPARTIME de la U. Arturo Prat. La página
         llamado.php lista TODOS los llamados con sus campos en texto plano,
-        uno tras otro:
+        en filas DOM independientes:
           Cargo : ... Código : ... Tipo Llamado : ... Facultad o Unidad : ...
           Área : ... Sede : ... Jornada : ... Fecha Inicio : ... Fecha Fin : ...
         Más enlace "Perfil" (PDF descriptor) y "Postule aquí". Es el caso más
         rico: cargo, código (id estable), sede (→ ciudad/región), jornada
-        (→ tipo_cargo), fecha de inicio y fin (→ publicación y cierre).
+        (no implica vínculo contractual), fecha de inicio y fin (→ publicación y cierre).
 
   ufro_tabla  Portal de Concursos de la U. de La Frontera. La vista
         ver_tipo_administrativo.php trae una tabla (Código, Descripción,
@@ -38,10 +38,13 @@ import random
 import re
 import sys
 import time
+import unicodedata
+from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
+from zoneinfo import ZoneInfo
 
 import requests
 from bs4 import BeautifulSoup
@@ -131,7 +134,8 @@ CAMPOS_EXPORT = ["id_externo", "fuente_id", "institucion_nombre", "sector", "car
                  "area_profesional", "tipo_cargo", "nivel", "region", "ciudad",
                  "renta_bruta_min", "renta_bruta_max", "renta_texto",
                  "fecha_publicacion", "fecha_cierre", "url_original",
-                 "descripcion", "requisitos_texto", "url_bases"]
+                 "descripcion", "requisitos_texto", "url_bases", "jornada",
+                 "numero_vacantes", "codigo_oficial_unap"]
 
 FUENTES: list[dict[str, Any]] = [
     {"clave": "unap", "id": 251, "nombre": "Universidad Arturo Prat",
@@ -218,126 +222,251 @@ def _nivel(cargo: str) -> str:
     return "Profesional"
 
 
-def _tipo_desde_jornada(jornada: str) -> str:
-    j = (jornada or "").lower()
-    if "honorario" in j:
-        return "Honorarios"
-    if "contrata" in j:
-        return "Contrata"
-    if "planta" in j:
-        return "Planta"
-    return "Concurso Universitario"
-
-
 # ── Modo UNAP (SISPARTIME) ───────────────────────────────────────────────────
 _CAMPOS_UNAP = ("Cargo", "Código", "Tipo Llamado", "Facultad o Unidad",
                 "Área", "Sede", "Jornada", "Fecha Inicio", "Fecha Fin")
-_SIG_CAMPO = (r"(?=\s+(?:Cargo|C[óo]digo|Tipo Llamado|Facultad o Unidad|"
-              r"[ÁA]rea|Sede|Jornada|Fecha Inicio|Fecha Fin|Ver Requisitos|"
-              r"Perfil|Postule)\s*:?|$)")
+_UNAP_INDICE = "/kb/dewey/app/sispartime/llamado.php"
+_UNAP_PERFILES = "/kb/dewey/app/sispartime/presentacion/Docs_perfiles/"
+_UNAP_MAX_BYTES = 12 * 1024 * 1024
 
 
-def parsear_unap(html: str, fuente: dict) -> list[dict]:
+def _url_unap(base: str, href: str, *, perfil: bool = False,
+               postulacion: bool = False) -> str | None:
+    """Sólo enlaces explícitos del portal legado o de su canal de postulación.
+
+    UNAP publica estas páginas en HTTP; no se inventa HTTPS ni se sigue un
+    salto a otro host. No aceptar javascript, anexos externos ni navegación.
+    """
+    try:
+        raw = urljoin(base, href)
+        p = urlsplit(raw)
+        if (p.scheme not in ("http", "https") or p.username is not None
+                or p.password is not None or p.port is not None
+                or re.search(r"[\x00-\x20\\]", raw) or p.query or p.fragment):
+            return None
+        ruta = unquote(p.path)
+        if "\\" in ruta or any(x in (".", "..") for x in ruta.split("/")):
+            return None
+        if postulacion:
+            if p.hostname != "trabajo.unap.cl" or ruta not in ("", "/"):
+                return None
+        elif p.hostname != "portal.unap.cl":
+            return None
+        elif perfil:
+            if not (ruta.startswith(_UNAP_PERFILES)
+                    and re.fullmatch(r"[^/]+\.pdf", ruta[len(_UNAP_PERFILES):], re.I)):
+                return None
+        elif ruta != _UNAP_INDICE:
+            return None
+        return urlunsplit((p.scheme, p.hostname, p.path, "", ""))
+    except ValueError:
+        return None
+
+
+def _clave_unap(valor):
+    plano = unicodedata.normalize("NFKD", str(valor or "")).casefold()
+    return " ".join("".join(
+        c if c.isalnum() else " " for c in plano
+        if not unicodedata.combining(c)).split())
+
+
+def parsear_unap(html: str | bytes, fuente: dict) -> list[dict]:
+    """Cada ficha es una fila exterior con columnas de datos y acciones.
+
+    No emparejar PDFs por orden global ni por coincidencia parcial del
+    código. Si falta o es ambiguo el perfil de una ficha, se conserva None.
+    """
     soup = BeautifulSoup(html, "html.parser")
-    texto = limpiar_texto(soup.body.get_text(" ", strip=True)) if soup.body else ""
-    perfiles = [a["href"] for a in soup.find_all("a", href=True)
-                if "perfil" in limpiar_texto(a.get_text()).lower()
-                or "docs_perfiles" in a["href"].lower()]
-
-    bloques = [b for b in re.split(r"(?=Cargo\s*:)", texto)
-               if b.strip().startswith("Cargo")]
-    items = []
-    for b in bloques:
-        campos = {}
-        for c in _CAMPOS_UNAP:
-            if m := re.search(re.escape(c) + r"\s*:\s*(.+?)" + _SIG_CAMPO, b):
-                campos[c] = limpiar_texto(m.group(1))
-        if not campos.get("Cargo"):
+    por_codigo: dict[str, dict] = {}
+    ambiguos = set()
+    for fila in soup.select("div.row"):
+        datos = fila.find("div", class_="col-sm-10", recursive=False)
+        if datos is None:
             continue
-        items.append({
-            "cargo": campos["Cargo"],
-            "codigo": campos.get("Código"),
-            "tipo_llamado": campos.get("Tipo Llamado"),
-            "unidad": campos.get("Facultad o Unidad") or campos.get("Área"),
+        campos = {}
+        for etiqueta in datos.find_all("strong"):
+            nombre = limpiar_texto(etiqueta.get_text(" ", strip=True)).rstrip(":")
+            if nombre not in _CAMPOS_UNAP:
+                continue
+            celda = etiqueta.parent
+            valor = celda.find_next_sibling("div")
+            if valor is not None:
+                campos[nombre] = limpiar_texto(valor.get_text(" ", strip=True)).lstrip(":").strip()
+        codigo = campos.get("Código", "")
+        cargo = campos.get("Cargo", "")
+        if not cargo or not re.fullmatch(r"\d{3,12}", codigo):
+            continue
+        inicio = _fecha_dmy(campos.get("Fecha Inicio", ""))
+        fin = _fecha_dmy(campos.get("Fecha Fin", ""))
+        if not inicio or not fin or inicio > fin:
+            continue
+        if _clave_unap(campos.get("Tipo Llamado")) != "externo":
+            continue
+
+        perfiles, postulaciones = set(), set()
+        acciones = fila.find("div", class_="col-sm-2", recursive=False)
+        for a in acciones.find_all("a", href=True) if acciones is not None else []:
+            texto = _clave_unap(a.get_text(" ", strip=True))
+            if texto == "perfil":
+                if u := _url_unap(fuente["url"], a["href"], perfil=True):
+                    perfiles.add(u)
+            elif texto == "postule aqui":
+                if u := _url_unap(fuente["url"], a["href"], postulacion=True):
+                    postulaciones.add(u)
+        # El llamado público debe tener un canal oficial visible; el índice
+        # no se trata como un formulario de postulación.
+        if len(postulaciones) != 1:
+            continue
+        item = {
+            "cargo": cargo,
+            "codigo": codigo,
+            "tipo_llamado": campos["Tipo Llamado"],
+            "unidad": campos.get("Facultad o Unidad"),
+            "area": campos.get("Área"),
             "sede": campos.get("Sede"),
             "jornada": campos.get("Jornada"),
-            "fecha_inicio": _fecha_dmy(campos.get("Fecha Inicio", "")),
-            "fecha_fin": _fecha_dmy(campos.get("Fecha Fin", "")),
-            "perfil": None,
-        })
-    _asignar_perfiles_unap(items, perfiles)
-    return items
+            "fecha_inicio": inicio,
+            "fecha_fin": fin,
+            "perfil": next(iter(perfiles)) if len(perfiles) == 1 else None,
+            "postulacion": next(iter(postulaciones)),
+        }
+        if codigo in por_codigo and por_codigo[codigo] != item:
+            ambiguos.add(codigo)
+        por_codigo.setdefault(codigo, item)
+    items = [it for codigo, it in por_codigo.items() if codigo not in ambiguos]
 
-
-def _asignar_perfiles_unap(items: list[dict], perfiles: list[str]) -> None:
-    """Asocia cada PDF 'Perfil' a su cargo. Primero por CÓDIGO en el href (robusto);
-    el fallback POSICIONAL sólo se usa si hay exactamente un perfil por cargo (1:1),
-    porque bloques saltados desalineaban el índice y adjuntaban el PDF equivocado."""
-    usados: set[int] = set()
+    # Llave difusa actual de BD: institución + cargo + región + cierre. Los
+    # perfiles distintos 3655 y 3656 comparten «Académico/A» y fecha; el código
+    # oficial permite que no colapsen. Sólo se distingue cuando hay homónimos.
+    claves = Counter((_clave_unap(it["cargo"]),
+                      _SEDE_UNAP.get(_clave_unap(it["sede"]), (None, None))[1],
+                      it["fecha_fin"]) for it in items)
     for it in items:
-        cod = (it.get("codigo") or "").strip().lower()
-        cod_num = re.sub(r"\D", "", cod)
-        for j, p in enumerate(perfiles):
-            if j in usados:
-                continue
-            pl = p.lower()
-            if (cod and cod in pl) or (len(cod_num) >= 4 and cod_num in pl):
-                it["perfil"] = p
-                usados.add(j)
-                break
-    # Fallback posicional SÓLO si nadie matcheó por código y las cantidades calzan.
-    if not usados and len(perfiles) == len(items):
-        for i, it in enumerate(items):
-            it["perfil"] = perfiles[i]
+        clave = (_clave_unap(it["cargo"]),
+                 _SEDE_UNAP.get(_clave_unap(it["sede"]), (None, None))[1],
+                 it["fecha_fin"])
+        it["homonimo"] = claves[clave] > 1
+    return items
 
 
 def _construir_unap(it: dict, fuente: dict) -> dict:
     fuente_id = int(fuente["id"])
     nombre = fuente["nombre"]
-    cargo = limpiar_texto(it["cargo"]).title()[:500] \
-        if it["cargo"].isupper() else limpiar_texto(it["cargo"])[:500]
-    sede = (it.get("sede") or "").lower()
-    ciudad, region = _SEDE_UNAP.get(sede, (it.get("sede") or fuente["ciudad"],
-                                           fuente["region"]))
-    codigo = it.get("codigo")
-    url = (f"http://portal.unap.cl/kb/dewey/app/sispartime/llamado.php#{codigo}"
-           if codigo else fuente["url"])
-
-    perfil_url = urljoin(fuente["url"], it["perfil"]) if it.get("perfil") else None
-
-    desc_partes = []
-    if codigo:
-        desc_partes.append(f"Código: {codigo}")
-    if it.get("tipo_llamado"):
-        desc_partes.append(f"Tipo de llamado: {it['tipo_llamado']}")
-    if it.get("unidad"):
-        desc_partes.append(f"Unidad: {it['unidad']}")
-    if it.get("jornada"):
-        desc_partes.append(f"Jornada: {it['jornada']}")
-    desc_partes.append("Postulación: http://trabajo.unap.cl")
+    cargo = limpiar_texto(it["cargo"])
+    if cargo.isupper():
+        cargo = cargo.title()
+    codigo = it["codigo"]
+    cargo_area = cargo
+    if it.get("homonimo"):
+        cargo += f" (Código {codigo})"
+    sede = _clave_unap(it.get("sede"))
+    ciudad, region = _SEDE_UNAP.get(sede, (it.get("sede") or None, None))
+    # La página no declara id=3671 ni ficha /3671. El fragmento de texto
+    # estándar apunta al código que SÍ aparece visible en el listado.
+    url = fuente["url"].split("#", 1)[0] + "#:~:text=" + quote(codigo, safe="")
+    perfil_url = it.get("perfil")
+    desc_partes = [f"Código: {codigo}"]
+    for etiqueta, campo in (("Tipo de llamado", "tipo_llamado"),
+                            ("Unidad", "unidad"), ("Área", "area"),
+                            ("Jornada", "jornada")):
+        if it.get(campo):
+            desc_partes.append(f"{etiqueta}: {it[campo]}")
+    desc_partes.append("Canal oficial de postulación: " + it["postulacion"])
+    jornada = it.get("jornada")
+    # Jornada Completa / Media Jornada / Por Horas no prueban contrato.
+    tipo = {"honorarios": "Honorarios", "contrata": "Contrata",
+            "planta": "Planta"}.get(_clave_unap(jornada))
+    vac = re.search(r"\(\s*(\d+)\s+vacantes?\s*\)", cargo_area, re.I)
 
     return {
-        "id_externo": generar_id_estable(fuente_id, nombre, cargo,
-                                         codigo or cargo),
+        "id_externo": generar_id_estable(fuente_id, nombre, codigo),
         "fuente_id": fuente_id,
+        "institucion_id": fuente_id,
         "url_original": url,
-        "cargo": cargo,
+        "cargo": cargo[:500],
         "descripcion": limpiar_texto(" | ".join(desc_partes))[:2000],
         "institucion_nombre": nombre,
         "sector": SECTOR,
-        "area_profesional": normalizar_area(cargo),
-        "tipo_cargo": _tipo_desde_jornada(it.get("jornada", "")),
-        "nivel": _nivel(cargo),
-        "region": normalizar_region(region) or region,
+        "area_profesional": normalizar_area(cargo_area),
+        "tipo_cargo": tipo,
+        "nivel": _nivel(cargo_area),
+        "region": (normalizar_region(region) or region) if region else None,
         "ciudad": ciudad,
+        "jornada": jornada if not tipo else None,
+        "numero_vacantes": int(vac[1]) if vac and int(vac[1]) > 0 else None,
         "renta_bruta_min": None,
         "renta_bruta_max": None,
         "renta_texto": None,
-        "fecha_publicacion": it.get("fecha_inicio") or date.today(),
-        "fecha_cierre": it.get("fecha_fin"),
+        "fecha_publicacion": it["fecha_inicio"],
+        "fecha_cierre": it["fecha_fin"],
         "requisitos_texto": None,
         "url_bases": perfil_url,
+        "codigo_oficial_unap": codigo,
     }
+
+
+def _get_unap(session, url: str, *, perfil: bool = False):
+    """GET acotado a ruta/host oficial, incluyendo cada redirect, con límite."""
+    for salto in range(4):
+        if not _url_unap(url, url, perfil=perfil):
+            return None
+        try:
+            with session.get(url, timeout=HTTP_TIMEOUT, allow_redirects=False,
+                             stream=True) as r:
+                if r.status_code in (301, 302, 303, 307, 308):
+                    destino = r.headers.get("Location")
+                    if not destino or salto == 3:
+                        return None
+                    siguiente = urljoin(url, destino)
+                    if not _url_unap(url, siguiente, perfil=perfil):
+                        return None
+                    # No sustituir un perfil por otro PDF del mismo directorio.
+                    anterior, nueva = urlsplit(url), urlsplit(siguiente)
+                    if (unquote(anterior.path) != unquote(nueva.path)
+                            or (anterior.scheme == "https" and nueva.scheme != "https")):
+                        return None
+                    url = siguiente
+                    continue
+                if r.status_code != 200:
+                    return None
+                declarado = r.headers.get("Content-Length", "")
+                if declarado.isdigit() and int(declarado) > _UNAP_MAX_BYTES:
+                    return None
+                partes, total = [], 0
+                for parte in r.iter_content(chunk_size=65536):
+                    total += len(parte)
+                    if total > _UNAP_MAX_BYTES:
+                        return None
+                    partes.append(parte)
+                return b"".join(partes), r.encoding
+        except (requests.RequestException, ValueError):
+            return None
+    return None
+
+
+def _enriquecer_unap(oferta, session):
+    """Lee perfil vinculado a esta fila sin confiar en un PDF/redirect externo."""
+    if not oferta.get("url_bases"):
+        return
+    try:
+        from scrapers.enrich import enriquecer_oferta, extraer_texto_pdf
+        respuesta = _get_unap(session, oferta["url_bases"], perfil=True)
+        if not respuesta:
+            return
+        texto = extraer_texto_pdf(respuesta[0])
+        if not texto:
+            return
+        # El descriptor puede hablar de contrato de terceros, fechas de
+        # contratación o correos de consulta. El listado manda en esos campos.
+        protegidos = {k: oferta.get(k) for k in (
+            "fecha_publicacion", "fecha_cierre", "url_original", "url_bases",
+            "tipo_cargo", "jornada", "email_postulacion")}
+        enriquecida = dict(oferta)
+        enriquecer_oferta(enriquecida, texto_detalle=texto, descargar_pdfs=False)
+        enriquecida.update(protegidos)
+        oferta.update(enriquecida)
+    except Exception:
+        logger.warning("No se pudo enriquecer descriptor UNAP %s", oferta.get("codigo_oficial_unap"))
 
 
 # ── Modo UFRO (portal por POST) ──────────────────────────────────────────────
@@ -543,28 +672,28 @@ def _enriquecer(oferta: dict, texto: str | None, session) -> None:
 
 
 def _procesar_unap(fuente: dict, session, incluir_cerrados: bool) -> list[dict]:
-    r = _get(session, fuente["url"])
-    if r is None:
+    respuesta = _get_unap(session, fuente["url"])
+    if not respuesta:
         logger.warning("  Sin acceso a %s", fuente["url"])
         return []
-    hoy = date.today()
-    ofertas, omitidas, vistos = [], 0, set()
-    for it in parsear_unap(r.text, fuente):
-        o = _construir_unap(it, fuente)
-        if o["id_externo"] in vistos or not o["cargo"]:
-            continue
-        vistos.add(o["id_externo"])
-        # Mina el PDF de perfil (url_bases) para requisitos/renta/funciones.
-        _enriquecer(o, o.get("descripcion"), session)
-        cierre = o.get("fecha_cierre")
-        if cierre and cierre < hoy and not incluir_cerrados:
+    contenido, encoding = respuesta
+    # El servidor declara ISO-8859-1; si no hay charset, BS usa sus heurísticas
+    # sobre bytes (HTML con meta puede indicar su propia codificación).
+    try:
+        html = contenido.decode(encoding, errors="replace") if encoding else contenido
+    except LookupError:
+        html = contenido
+    hoy = datetime.now(ZoneInfo("America/Santiago")).date()
+    ofertas, omitidas = [], 0
+    for it in parsear_unap(html, fuente):
+        if it["fecha_inicio"] > hoy or (it["fecha_fin"] < hoy and not incluir_cerrados):
             omitidas += 1
             continue
+        o = _construir_unap(it, fuente)
+        _enriquecer_unap(o, session)
         ofertas.append(o)
-    logger.info("  → %d vigentes (%d omitidas por plazo vencido)",
-                len(ofertas), omitidas)
+    logger.info("  → %d vigentes (%d omitidas por plazo)", len(ofertas), omitidas)
     return ofertas
-
 
 _UFRO_ESTADO_CERRADO = re.compile(r"cerrad|finaliz|vencid|no\s+vigente", re.I)
 
@@ -696,7 +825,7 @@ def ejecutar(dry_run=False, verbose=False, max_results=None, solo=None,
                 if verbose or dry_run:
                     print(f"  [{fuente['sigla']:6}] {datos['cargo'][:46]:46} | "
                           f"{datos['ciudad'][:12] if datos['ciudad'] else '':12} | "
-                          f"{datos['tipo_cargo'][:11]:11} | cierre: {datos['fecha_cierre']}")
+                          f"{(datos.get('tipo_cargo') or '')[:11]:11} | cierre: {datos['fecha_cierre']}")
                 if dry_run or db is None:
                     continue
                 try:
@@ -709,7 +838,9 @@ def ejecutar(dry_run=False, verbose=False, max_results=None, solo=None,
                     f_stats["errores"] += 1
                     db.rollback()
                     logger.exception("  Error upsert: %s", exc)
-            if db is not None and urls_activas:
+            # UNAP cambia identidad de URL: dedup legado puede conservar el
+            # indice antiguo pese a recaptura. No cerrar esas filas por ausencia.
+            if db is not None and urls_activas and fuente["modo"] != "unap_sispartime":
                 f_stats["cerradas"] = marcar_ofertas_cerradas(
                     db, int(fuente["id"]), sorted(set(urls_activas)))
         except Exception as exc:
