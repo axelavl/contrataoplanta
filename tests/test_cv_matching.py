@@ -108,9 +108,10 @@ def test_ranking_prioriza_la_oferta_afin_y_explica():
     p = cm.perfil_desde_texto(CV_PSICOLOGA, hoy=date(2026, 10, 27))
     res = cm.rankear(p, [OFERTA_ABOGADO, OFERTA_PSICOLOGO], minimo=0)
     assert res[0].oferta["id"] == 1
-    assert res[0].banda == "alta"
-    assert any("profesión" in r for r in res[0].razones)
-    assert any("Cumples la experiencia" in r for r in res[0].razones)
+    assert res[0].banda == "media"  # antigüedad general no acredita la experiencia específica
+    assert any("perfil profesional" in r for r in res[0].razones)
+    assert any("años generales" in r for r in res[0].razones)
+    assert not any("Cumples la experiencia" in r for r in res[0].razones)
     # El abogado no tiene ninguna señal de fondo: queda fuera aunque
     # coincidan nivel y años de experiencia.
     assert [r.oferta["id"] for r in res] == [1]
@@ -293,5 +294,6 @@ def test_curso_solo_calza_por_frase_en_capacitacion():
     p = cm.perfil_desde_texto(CV_ADMIN_PUBLICO)
     generico = cm.afinidad(p, _of("Profesional de Compras", "Título profesional. Experiencia en gestión pública."))
     real = cm.afinidad(p, _of("Profesional de Proyectos", "Deseable capacitación en gestión de proyectos."))
-    assert not any("acreditas" in x for x in generico.razones)
-    assert any("acreditas" in x for x in real.razones)
+    assert not any("cursos de tu CV" in x for x in generico.razones)
+    assert any("cursos de tu CV" in x for x in real.razones)
+    assert not any("acreditas" in x for x in real.razones)
