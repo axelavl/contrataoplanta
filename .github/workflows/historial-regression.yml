@@ -1,0 +1,30 @@
+name: Historial regression
+
+on:
+  push:
+    paths: ['api/routers/public.py', 'api/services/sql.py', 'web/historial.js', 'web/historial.html', 'tests/test_historial*', '.github/workflows/historial-regression.yml']
+  pull_request:
+    paths: ['api/routers/public.py', 'api/services/sql.py', 'web/historial.js', 'web/historial.html', 'tests/test_historial*', '.github/workflows/historial-regression.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  historial:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pinned API test dependencies
+        run: pip install fastapi==0.138.1 starlette==1.3.1 python-multipart==0.0.31 psycopg2-binary==2.9.9 PyJWT==2.13.0 python-dotenv==1.2.2 'pydantic[email]==2.9.2' pdfplumber==0.11.9 requests==2.33.1 beautifulsoup4==4.12.3 pytest
+      - name: Historical API regression (mocked database)
+        run: pytest -q tests/test_historial_api.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Historical UI regression (mocked fetch)
+        run: |
+          node --check web/historial.js
+          node --test tests/test_historial_ui.js

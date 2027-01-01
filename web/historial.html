@@ -180,7 +180,7 @@ footer { background: #0A2E6E; padding: 40px 24px; margin-top: 0; }
   <div class="filtros-wrap">
     <div class="filtro-campo" style="flex:2">
       <label for="f-q">Buscar</label>
-      <input type="text" id="f-q" placeholder="Cargo o institución…">
+      <input type="text" id="f-q" placeholder="Cargo, institución o requisitos…">
     </div>
     <div class="filtro-campo">
       <label for="f-region">Región</label>
@@ -196,14 +196,15 @@ footer { background: #0A2E6E; padding: 40px 24px; margin-top: 0; }
         <option value="planta">Planta</option>
         <option value="contrata">Contrata</option>
         <option value="honorarios">Honorarios</option>
-        <option value="codigo del trabajo">Código del Trabajo</option>
+        <option value="codigo_trabajo">Código del Trabajo</option>
       </select>
     </div>
     <button class="filtro-btn" id="btn-filtrar" type="button">Filtrar</button>
   </div>
 
-  <p class="total-label" id="total-label">Cargando historial…</p>
+  <p class="total-label" id="total-label" role="status" aria-live="polite">Cargando historial…</p>
 
+  <p id="detalle-estado" role="status" aria-live="polite"></p>
   <div class="lista-historial" id="lista"></div>
   <div class="paginacion" id="paginacion"></div>
 
@@ -222,7 +223,7 @@ footer { background: #0A2E6E; padding: 40px 24px; margin-top: 0; }
 <script src="integracion/profesiones.js"></script>
 <script src="integracion/ficha-oferta.js"></script>
 
-<script src="historial.js"></script>
+<script src="historial.js?v=20270101-historial"></script>
 
 <!-- contador de favoritos en el nav: lo gestiona shared-shell.js -->
 <script src="nav-mobile.js"></script>
