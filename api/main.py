@@ -436,7 +436,11 @@ async def add_security_headers(request: Request, call_next):
         # SIN headers CORS. La atrapamos en la capa más externa de la app y
         # devolvemos un 500 con CORS + headers de seguridad, para que el panel
         # admin muestre "Error interno" en vez de "Failed to fetch".
-        logger.exception("Excepción no controlada en %s %s", request.method, request.url.path)
+        if request.url.path.rstrip("/") == "/api/cv/match":
+            # No incluir mensajes de parsers ni datos del documento en logs.
+            logger.error("Excepción no controlada en carga CV")
+        else:
+            logger.exception("Excepción no controlada en %s %s", request.method, request.url.path)
         response = JSONResponse(status_code=500, content={"detail": "Error interno del servidor"})
         for name, value in _cors_headers_para(request.headers.get("origin")).items():
             response.headers[name] = value
@@ -463,7 +467,10 @@ async def add_security_headers(request: Request, call_next):
     # background. Así la vuelta al sitio es instantánea sin mostrar datos de
     # horas atrás. Endpoints con su propio Cache-Control (OG images) no se pisan.
     path = request.url.path
-    if path == "/api/estadisticas":
+    if path.rstrip("/") == "/api/cv/match":
+        # Incluye errores no controlados y respuestas de preflight.
+        response.headers["Cache-Control"] = "no-store, private"
+    elif path == "/api/estadisticas":
         response.headers.setdefault(
             "Cache-Control", "public, max-age=120, stale-while-revalidate=600"
         )

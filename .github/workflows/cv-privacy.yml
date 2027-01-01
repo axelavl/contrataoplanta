@@ -1,0 +1,27 @@
+name: CV privacy and upload regression
+
+on:
+  push:
+    paths: ['api/routers/cv.py', 'api/main.py', 'web/cv-match.js', 'web/mi-cv.html', 'web/index.html', 'tests/test_cv_upload*', '.github/workflows/cv-privacy.yml']
+  pull_request:
+    paths: ['api/routers/cv.py', 'api/main.py', 'web/cv-match.js', 'web/mi-cv.html', 'web/index.html', 'tests/test_cv_upload*', '.github/workflows/cv-privacy.yml']
+
+jobs:
+  cv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pinned API test dependencies
+        run: pip install fastapi==0.138.1 starlette==1.3.1 python-multipart==0.0.31 psycopg2-binary PyJWT python-dotenv httpx2==2.18.4 pytest
+      - name: Local upload regression (no database)
+        run: pytest -q tests/test_cv_upload_privacidad.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Local UI regression (mocked fetch)
+        run: |
+          npm install --prefix "$RUNNER_TEMP/cv-dom" --no-save jsdom@26.1.0
+          NODE_PATH="$RUNNER_TEMP/cv-dom/node_modules" node --test tests/test_cv_upload_ui.js

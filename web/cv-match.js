@@ -7,7 +7,8 @@
 // perfil y las ofertas. Si el destino está dentro de un <dialog>, se abre
 // como ventana (index); si no, se muestra en la página (mi-cv.html).
 //
-// El CV no se guarda en el navegador ni en el servidor. Todo el texto se
+// El archivo se libera al terminar o retirar autorización; los resultados
+// permanecen sólo en la página hasta invalidarlos. Todo el texto se
 // inserta con textContent (nunca innerHTML con datos de la API).
 (function () {
   'use strict';
@@ -151,6 +152,13 @@
     var dialog = destino && destino.closest('dialog');
     if (!input || !consent || !btn || !destino) return;
     var archivo = null;
+    var generacion = 0;
+    var solicitud = null;
+    var tieneResultado = false;
+    var cancelar = el('button', 'cv-reabrir', 'Cancelar búsqueda');
+    cancelar.type = 'button';
+    cancelar.hidden = true;
+    form.appendChild(cancelar);
 
     // Tras cerrar la ventana, un botón en el formulario permite reabrirla
     // sin volver a subir el CV.
@@ -160,8 +168,9 @@
       reabrir = el('button', 'cv-reabrir', 'Ver de nuevo mis ofertas sugeridas');
       reabrir.type = 'button';
       reabrir.addEventListener('click', function () {
+        if (!tieneResultado || !consent.checked) return;
         if (pildora) pildora.hidden = true;
-        dialog.showModal();
+        if (!dialog.open) dialog.showModal();
       });
       form.appendChild(reabrir);
     }
@@ -170,15 +179,58 @@
       estado.textContent = msg || '';
       estado.classList.toggle('cv-estado--error', !!esError);
     }
-    function actualizarBoton() { btn.disabled = !(archivo && consent.checked); }
+    function actualizarBoton() {
+      btn.disabled = !!solicitud || !(archivo && consent.checked);
+      cancelar.hidden = !solicitud;
+      destino.setAttribute('aria-busy', solicitud ? 'true' : 'false');
+    }
 
-    function elegir(f) {
+    function limpiarArchivo() {
       archivo = null;
+      input.value = '';
+      nombre.textContent = '';
+    }
+
+    function invalidar() {
+      generacion++;
+      if (solicitud && solicitud.controller) solicitud.controller.abort();
+      solicitud = null;
+      tieneResultado = false;
+      if (reabrir) reabrir.hidden = true;
+      if (pildora) { pildora.hidden = true; pildora.onclick = null; }
+      if (dialog && dialog.open) dialog.close();
+      destino.textContent = '';
+      destino.hidden = true;
+      actualizarBoton();
+    }
+
+    function retirar(mensaje) {
+      invalidar();
+      limpiarArchivo();
+      consent.checked = false;
+      setEstado(mensaje);
+      actualizarBoton();
+    }
+
+    // También limpia al navegar fuera: el navegador puede conservar el DOM
+    // en la caché de navegación (bfcache) y restaurarlo al volver atrás.
+    window.addEventListener('pagehide', function () { retirar(''); });
+
+    cancelar.addEventListener('click', function () {
+      retirar('Cancelamos la búsqueda en esta página y quitamos el archivo seleccionado. Si el envío ya llegó al servidor, su procesamiento puede terminar.');
+    });
+
+    function elegir(f, desdeInput) {
+      invalidar();
+      archivo = null;
+      if (!desdeInput) input.value = '';
       nombre.textContent = '';
       setEstado('');
       if (f) {
         if (!/\.(pdf|docx)$/i.test(f.name)) {
           setEstado('Formato no soportado: sube un PDF o un Word (.docx).', true);
+        } else if (!f.size) {
+          setEstado('El archivo está vacío.', true);
         } else if (f.size > MAX_BYTES) {
           setEstado('El archivo supera los 5 MB.', true);
         } else {
@@ -186,11 +238,16 @@
           nombre.textContent = f.name;
         }
       }
+      if (!archivo) input.value = '';
       actualizarBoton();
     }
 
-    input.addEventListener('change', function () { elegir(input.files && input.files[0]); });
-    consent.addEventListener('change', actualizarBoton);
+    input.addEventListener('change', function () { elegir(input.files && input.files[0], true); });
+    consent.addEventListener('change', function () {
+      if (!consent.checked) {
+        retirar('Retiraste la autorización. Quitamos el archivo y los resultados de esta página. Si el envío ya llegó al servidor, su procesamiento puede terminar.');
+      } else actualizarBoton();
+    });
     if (drop) {
       ['dragenter', 'dragover'].forEach(function (ev) {
         drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add('is-over'); });
@@ -205,26 +262,37 @@
 
     form.addEventListener('submit', function (e) {
       e.preventDefault();
-      if (!archivo || !consent.checked) return;
+      if (!archivo || !consent.checked || solicitud) return;
+      invalidar();
       var fd = new FormData();
-      fd.append('archivo', archivo, archivo.name);
       fd.append('consentimiento', 'true');
-      btn.disabled = true;
+      fd.append('archivo', archivo, archivo.name);
+      var token = { generation: generacion, controller: typeof AbortController === 'function' ? new AbortController() : null };
+      solicitud = token;
+      function vigente() { return solicitud === token && generacion === token.generation && consent.checked; }
+      actualizarBoton();
       setEstado('Leyendo tu CV y comparándolo con las ofertas vigentes…');
+      var opciones = { method: 'POST', body: fd, cache: 'no-store' };
+      if (token.controller) opciones.signal = token.controller.signal;
 
-      fetch(API_BASE + '/api/cv/match', { method: 'POST', body: fd })
+      fetch(API_BASE + '/api/cv/match', opciones)
         .then(function (resp) {
+          if (!vigente()) return null;
           return resp.json().catch(function () { return {}; }).then(function (body) {
             if (!resp.ok) {
               var msg = typeof body.detail === 'string' ? body.detail : '';
               if (resp.status === 429) msg = 'Hiciste varias búsquedas seguidas. Espera unos minutos y vuelve a intentarlo.';
               throw new Error(msg || 'No pudimos procesar tu CV. Intenta de nuevo.');
             }
+            if (!body.perfil || !Array.isArray(body.resultados)) throw new Error('Respuesta incompleta. Intenta de nuevo.');
             return body;
           });
         })
         .then(function (data) {
-          setEstado('');
+          if (!vigente()) return;
+          limpiarArchivo();
+          tieneResultado = true;
+          setEstado('Búsqueda completada. Puedes consultar las ofertas sugeridas.');
           destino.textContent = '';
           destino.appendChild(pintarPerfil(data.perfil || {}));
           destino.appendChild(pintarResultados(data, destino));
@@ -238,13 +306,18 @@
           }
         })
         .catch(function (err) {
+          if (!vigente()) return;
           var msg = err && err.message;
           if (!msg || /Failed to fetch|NetworkError|Load failed/i.test(msg)) {
             msg = 'No pudimos conectar con el servidor. Revisa tu conexión e intenta de nuevo.';
           }
           setEstado(msg, true);
         })
-        .then(actualizarBoton);
+        .finally(function () {
+          if (solicitud !== token) return;
+          solicitud = null;
+          actualizarBoton();
+        });
     });
   }
 

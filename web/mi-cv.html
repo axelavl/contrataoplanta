@@ -4,7 +4,7 @@
 <script src="boot.js"></script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Buscar ofertas con tu CV — contrata o planta .cl</title>
-<meta name="description" content="Sube tu CV y te sugerimos ofertas de empleo público vigentes afines a tu perfil, explicando por qué calza cada una. Tu CV no se guarda.">
+<meta name="description" content="Sube tu CV y te sugerimos ofertas de empleo público vigentes afines a tu perfil, explicando por qué calza cada una. El archivo se procesa temporalmente para sugerir ofertas.">
 <link rel="canonical" href="https://contrataoplanta.cl/mi-cv">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="/favicon.ico">
@@ -57,12 +57,12 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
       <input type="file" data-cv-archivo name="archivo" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
       <span class="cv-drop-icono"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 18v-6"/><path d="m9 15 3-3 3 3"/></svg></span>
       <span class="cv-drop-titulo">Elige tu CV o arrástralo aquí</span>
-      <span class="cv-drop-sub">PDF o Word (.docx), hasta 5 MB</span>
+      <span class="cv-drop-sub">PDF con texto seleccionable o Word (.docx), hasta 5 MB</span>
       <span class="cv-archivo" data-cv-nombre aria-live="polite"></span>
     </label>
     <label class="cv-consent">
       <input type="checkbox" data-cv-consent name="consentimiento">
-      <span>Autorizo que mi CV se procese solo para sugerirme ofertas. Se lee en el momento y <strong>no se guarda</strong> en ningún servidor ni base de datos (Ley 19.628 y Ley 21.719). <a href="privacidad.html#cv">Más información</a>.</span>
+      <span>Autorizo el envío y procesamiento temporal de mi CV para sugerirme ofertas. El archivo no se conserva como registro de la plataforma. <a href="privacidad.html#cv">Más información</a>.</span>
     </label>
     <button type="submit" class="cv-btn" data-cv-btn disabled>Buscar ofertas para mi perfil</button>
     <div class="cv-estado" data-cv-estado role="status" aria-live="polite"></div>
@@ -74,7 +74,7 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
 
 <div id="site-footer"></div>
 
-<script src="cv-match.js?v=20261028a"></script>
+<script src="cv-match.js?v=20270101"></script>
 <script src="nav-mobile.js"></script>
 </body>
 </html>
