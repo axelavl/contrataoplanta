@@ -873,7 +873,7 @@ function basesMostrable(oferta) {
     && !esPortadaEmpleosPublicos(oferta.url_bases)
     && oferta.url_bases !== oferta.url_oferta
     && oferta.url_bases_valida !== false
-    && (oferta.url_bases_valida === true || esUrlValida(oferta.url_bases));
+    && esUrlValida(oferta.url_bases);
 }
 
 function renderBtnBases(oferta) {
@@ -885,7 +885,6 @@ function renderBtnBases(oferta) {
 function ofertaPostulable(oferta) {
   const flag = oferta.url_oferta_valida;
   if (flag === false) return false;
-  if (flag === true)  return true;
   return esUrlValida(oferta.url_oferta);
 }
 
@@ -997,25 +996,13 @@ function getOfertaEstado(oferta) {
   // navegador divergía del backend cerca del cambio de día UTC y hacía que
   // el contador (data.total del backend) y la lista (filtrada en JS) no
   // cuadraran — páginas con menos tarjetas de las contadas, o vacías con
-  // contador positivo. Sólo recalculamos por fecha si el backend no mandó
-  // estado (p.ej. favoritos guardados en localStorage de versiones viejas).
-  const ESTADOS_VALIDOS = ['closed', 'active', 'closing_today', 'upcoming'];
-  if (oferta.estado && ESTADOS_VALIDOS.includes(oferta.estado)) {
-    const dias = oferta.dias_restantes ?? null;
-    return { key: oferta.estado, dias };
-  }
-  const hoy = new Date();
-  const hoyLocal = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());
-  const inicio = parseLocalDate(oferta.fecha_inicio);
-  const cierre = parseLocalDate(oferta.fecha_cierre);
-  if (inicio && inicio > hoyLocal) return { key: 'upcoming', dias: Math.round((inicio - hoyLocal) / 86400000) };
-  if (cierre) {
-    const dias = Math.round((cierre - hoyLocal) / 86400000);
-    if (dias < 0) return { key: 'closed', dias };
-    if (dias === 0) return { key: 'closing_today', dias };
-    return { key: 'active', dias };
-  }
-  return { key: 'active', dias: oferta.dias_restantes ?? null };
+  // contador positivo. Una respuesta sin estado queda sin confirmar.
+  const ESTADOS_VALIDOS = ['closed', 'active', 'closing_today', 'upcoming', 'unknown'];
+  const dias = Number.isInteger(oferta.dias_restantes) ? oferta.dias_restantes : null;
+  if (ESTADOS_VALIDOS.includes(oferta.estado)) return { key: oferta.estado, dias };
+  // Datos legacy o incompletos pueden informar una fecha, no una apertura.
+  // No convertir una fecha futura en prueba de vigencia.
+  return { key: 'unknown', dias: null };
 }
 
 function plazoInfo(oferta) {
@@ -1024,6 +1011,7 @@ function plazoInfo(oferta) {
   if (estadoOferta.key === 'closed') return { clase: 'status-closed', texto: 'Finalizada', color: 'var(--texto2)' };
   if (estadoOferta.key === 'closing_today') return { clase: 'status-closing-today', texto: 'Cierra hoy', color: 'var(--naran)' };
   if (estadoOferta.key === 'upcoming') return { clase: 'status-upcoming', texto: 'Próximamente', color: 'var(--cielo)' };
+  if (estadoOferta.key === 'unknown') return { clase: 'status-upcoming', texto: 'Estado no confirmado', color: 'var(--texto2)' };
   if (dias === null || dias === undefined) return { clase: 'status-active', texto: 'Disponible', color: 'var(--verde)' };
   if (dias === 1) return { clase: 'status-closing-today', texto: 'Cierra mañana', color: 'var(--naran)' };
   if (dias <= 5) return { clase: 'status-closing-today', texto: `Cierra en ${dias} ${dias === 1 ? 'día' : 'días'}`, color: 'var(--naran)' };
@@ -2436,9 +2424,10 @@ function filtrarInstitucion(id, nombre) {
 function plazoDetalle(oferta) {
   const estadoOferta = getOfertaEstado(oferta);
   const dias = estadoOferta.dias;
-  if (estadoOferta.key === 'closed') return { clase: 'status-closed', label: 'Convocatoria finalizada', icon: '✕', sub: 'El plazo de postulación ya terminó.' };
+  if (estadoOferta.key === 'closed') return { clase: 'status-closed', label: 'Convocatoria finalizada', icon: '✕', sub: 'El portal registra la convocatoria como cerrada. Consulta el aviso oficial.' };
   if (estadoOferta.key === 'closing_today') return { clase: 'status-closing-today', label: 'Cierra hoy', icon: '⏰', sub: 'Confirma la hora de cierre en las bases o en el aviso oficial.' };
   if (estadoOferta.key === 'upcoming') return { clase: 'status-upcoming', label: 'Próximamente', icon: 'ℹ', sub: 'La convocatoria aún no abre postulaciones.' };
+  if (estadoOferta.key === 'unknown') return { clase: 'status-upcoming', label: 'Estado no confirmado', icon: 'ℹ', sub: 'Consulta las fechas y el estado en el aviso oficial.' };
   if (dias === null || dias === undefined) return { clase: 'status-active', label: 'Disponible', icon: '✓', sub: 'La institución no informó fecha de cierre.' };
   if (dias <= 5) return { clase: 'status-closing-today', label: `Cierra pronto · ${dias} ${dias === 1 ? 'día' : 'días'}`, icon: '⏰', sub: 'Revisa requisitos y postula con anticipación.' };
   return { clase: 'status-active', label: `Disponible · ${dias} ${dias === 1 ? 'día' : 'días'}`, icon: '✓', sub: 'La postulación sigue vigente.' };
@@ -2748,14 +2737,12 @@ function normalizarOferta(o) {
   let portal = null;
   try { if (o.url_oferta) portal = new URL(o.url_oferta).hostname.replace(/^www\./, ''); } catch (e) { /* noop */ }
 
-  // dias_restantes viene del backend; fallback a cálculo desde fecha_cierre.
-  let dias = (typeof o.dias_restantes === 'number') ? o.dias_restantes : null;
-  if (dias === null && o.fecha_cierre) {
-    const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
-    dias = Math.round((new Date(o.fecha_cierre + 'T00:00:00') - hoy) / 86400000);
-  }
+  const estadoOferta = getOfertaEstado(o);
+  const dias = estadoOferta.dias;
 
   return {
+    id:           o.id,
+    estado:       estadoOferta.key,
     cargo:        normalizarTituloOferta(o.cargo) || o.cargo || '',
     institucion:  o.institucion || '',
     verificada:   !!(_icon && _icon.confiable),
@@ -2913,8 +2900,8 @@ async function abrirFichaOferta(ofertaId) {
     region: estado.region || null,
     guardada: favs.some((f) => f.id === o.id),
     onPostular: () => {
-      const url = ofertaPostulable(o) ? o.url_oferta : (basesMostrable(o) ? o.url_bases : null);
-      if (!url) return;
+      const url = ofertaPostulable(o) ? o.url_oferta : null;
+      if (!url || !['active', 'closing_today'].includes(getOfertaEstado(o).key)) return;
       registrarClicPostular(o, url);
       window.open(url, '_blank', 'noopener,noreferrer');
     },
@@ -3221,29 +3208,18 @@ async function _abrirModalLegacy(ofertaId) {
 
     // Botón postular — gateado primero por flag backend, luego por validación cliente.
     const btnPostular = document.getElementById('modal-btn-postular');
-    const ofertaOk = ofertaPostulable(o);
-    const basesOk  = (o.url_bases_valida === false) ? false
-                  : (o.url_bases_valida === true)  ? true
-                  : esUrlValida(o.url_bases);
-    const urlPostular = ofertaOk ? o.url_oferta : (basesOk && !esPortadaEmpleosPublicos(o.url_bases) ? o.url_bases : null);
+    const urlAviso = ofertaPostulable(o) ? o.url_oferta : null;
+    const abierta = ['active', 'closing_today'].includes(getOfertaEstado(o).key);
     const UI = window.UI_STRINGS || {};
-    if (urlPostular) {
-      btnPostular.disabled = false;
-      btnPostular.textContent = UI.CTA_POSTULAR || 'Ir al portal de postulación →';
-      btnPostular.onclick = () => {
-        // Defensa en profundidad: aunque el flag backend marque la URL como
-        // válida, re-verificamos el esquema http(s) antes de abrirla para no
-        // navegar nunca a un `javascript:`/`data:` scrapeado si el backend
-        // marcara mal una fila.
-        if (!isValidHttpUrl(urlPostular)) return;
-        registrarClicPostular(o, urlPostular);
-        window.open(urlPostular, '_blank', 'noopener,noreferrer');
-      };
-    } else {
-      btnPostular.disabled = true;
-      btnPostular.textContent = UI.CTA_POSTULAR_OFF || 'Postulación no disponible';
-      btnPostular.onclick = null;
-    }
+    btnPostular.disabled = !urlAviso;
+    btnPostular.textContent = urlAviso
+      ? (abierta ? (UI.CTA_POSTULAR || 'Ir al portal de postulación →') : 'Ver aviso oficial ↗')
+      : 'Enlace al aviso no disponible';
+    btnPostular.onclick = urlAviso ? () => {
+      if (!esUrlValida(urlAviso)) return;
+      if (abierta) registrarClicPostular(o, urlAviso);
+      window.open(urlAviso, '_blank', 'noopener,noreferrer');
+    } : null;
 
     // Botón Bases oficiales: sólo si el backend comprobó el enlace (issue #242).
     // Sin comprobar (null) o inválido (false) → se oculta, no se muestra disabled.
