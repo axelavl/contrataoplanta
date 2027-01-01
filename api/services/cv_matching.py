@@ -89,7 +89,7 @@ _CIUDAD_REGION = {
     "puerto montt": "Los Lagos", "coyhaique": "Aysén",
     "punta arenas": "Magallanes", "iquique": "Tarapacá",
     "arica": "Arica y Parinacota", "antofagasta": "Antofagasta",
-    "calama": "Antofagasta", "copiapo": "Atacama", "la serena": "Coquimbo",
+    "calama": "Antofagasta", "san pedro de atacama": "Antofagasta", "copiapo": "Atacama", "la serena": "Coquimbo",
     "coquimbo": "Coquimbo", "rancagua": "O'Higgins", "talca": "Maule",
     "curico": "Maule", "chillan": "Ñuble",
 }
@@ -97,10 +97,6 @@ _CIUDAD_REGION = {
 _RE_ANIOS = re.compile(
     r"(\d{1,2})\s*\+?\s*(?:a[nñ]os?|years?)\s+de\s+"
     r"(?:experiencia|ejercicio|trayectoria)", re.I)
-_RE_RANGO_ANIOS = re.compile(
-    r"\b(?:\d{1,2}/)?((?:19|20)\d{2})\s*[-–—a]\s*"
-    r"(?:(?:\d{1,2}/)?(?:19|20)\d{2}|actualidad|presente|hoy|a la fecha)\b",
-    re.I)
 # Cargo con el rango de fechas al FINAL de la línea (formato de CV muy común):
 # "Profesional de Desarrollo Organizacional 04/2022 - 10/2023".
 _RE_CARGO_LINEA = re.compile(
@@ -286,6 +282,9 @@ class Perfil:
     areas: list[str] = field(default_factory=list)
     titulos: list[str] = field(default_factory=list)
     anios_experiencia: int | None = None
+    fuente_experiencia: str | None = None  # intervalos / declaración, no acreditación
+    credenciales: set[str] = field(default_factory=set)  # solo señales explícitas de formación
+    titulacion_pendiente: bool = False
     nivel: str | None = None
     region: str | None = None
     cargos_previos: list[str] = field(default_factory=list)
@@ -301,6 +300,7 @@ class Perfil:
             "areas": self.areas,
             "titulos": self.titulos,
             "anios_experiencia": self.anios_experiencia,
+            "fuente_experiencia": self.fuente_experiencia,
             "nivel": self.nivel,
             "region": self.region,
             "cargos_previos": self.cargos_previos[:4],
@@ -313,33 +313,158 @@ def _detectar_areas(t: str) -> list[str]:
     return [a for a, n in sorted(puntajes.items(), key=lambda x: -x[1]) if n][:3]
 
 
+# Primero el contexto de residencia, nunca una ciudad de un empleo o estudio.
+_RE_RESIDENCIA = re.compile(r"\b(?:domicilio|residencia(?: actual)?|direccion|vivo en|resido en|ubicacion actual)\s*:?\s*")
+_RE_NACIONAL = re.compile(r"\b(?:nacional|todo (?:el )?chile|todo el pais|cualquier region)\b")
+_RE_UBICACION_TRABAJO = re.compile(r"\b(?:experiencia|trabaj|emple|empresa|hospital|cesfam|jardin infantil|municipalidad|universidad|instituto|estudios|formacion)\w*")
+_RE_FECHA = r"(?:(?P<{m}>0?[1-9]|1[0-2])[/.-])?(?P<{y}>19\d{{2}}|20\d{{2}})"
+_RE_INTERVALO = re.compile(
+    r"\b" + _RE_FECHA.format(m="m1", y="y1") + r"\s*(?:[-–—]|a|hasta)\s*"
+    r"(?:" + _RE_FECHA.format(m="m2", y="y2") +
+    r"|(?P<actual>actualidad|presente|hoy|a la fecha|la fecha))\b", re.I)
+_MESES = {m: i for i, m in enumerate(("enero", "febrero", "marzo", "abril", "mayo", "junio",
+           "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"), 1)}
+_RE_MES_NOMBRE = re.compile(r"\b(" + "|".join(_MESES) + r")(?: de)?\s+(19\d{2}|20\d{2})\b")
+_RE_ESTUDIO = re.compile(
+    r"\b(?:estudios?|[eé]studi|universidad|liceo|ense[nñ]anza|curso|diplomad|"
+    r"mag[ií]ster|m[aá]ster|doctorado|carrera|formaci[oó]n|educaci[oó]n|"
+    r"colegio|certificaci[oó]n|licenciatura|bachiller|egresad|estudiant)\w*", re.I)
+_RE_NO_TITULO = re.compile(
+    r"\b(?:sin titulo(?: profesional)?|titulo pendiente|no titulad[oa]|"
+    r"en proceso de titulacion|por titularse|estudiante de|egresad[oa] de)\b")
+_RE_SECCION_TRABAJO = re.compile(
+    r"^(?:experiencia(?: laboral| profesional)?|historial laboral|trayectoria(?: laboral| profesional)?|empleos anteriores|antecedentes laborales)\s*:?\s*$")
+_RE_OTRA_SECCION = re.compile(
+    r"^(?:educacion|formacion(?: academica)?|estudios|antecedentes academicos|"
+    r"especializaciones?|habilidades|competencias|idiomas|cursos|capacitaciones?|"
+    r"certificaciones?|publicaciones|otras actividades|proyectos|referencias|"
+    r"perfil|resumen|logros|voluntariado|intereses)\s*:?\s*$")
+
+
+def _secciones(texto: str):
+    """Líneas con sección, sin colapsar los saltos usados para distinguir datos."""
+    seccion = "encabezado"
+    for linea in texto.splitlines():
+        limpia = _norm(linea.strip(" •-–—"))
+        if _RE_SECCION_TRABAJO.fullmatch(limpia):
+            seccion = "trabajo"
+            continue
+        if _RE_OTRA_SECCION.fullmatch(limpia):
+            seccion = "otra"
+            continue
+        yield seccion, linea
+
+
+def _region_linea(linea: str) -> str | None:
+    t = _norm(linea)
+    if _RE_NACIONAL.search(t):
+        return "Nacional"
+    # La ciudad compuesta tiene prioridad sobre una parte homónima: San
+    # Pedro de Atacama no está en Atacama.
+    candidatos = [(m.start(), -len(c), region) for c, region in _CIUDAD_REGION.items()
+                  if (m := re.search(rf"\b{re.escape(c)}\b", t))]
+    candidatos += [(m.start(), -len(_norm(r)), r) for r in _REGIONES
+                   if (m := re.search(rf"\b{re.escape(_norm(r))}\b", t))]
+    regiones = []
+    fin = -1
+    for ini, longitud, region in sorted(candidatos):
+        if ini >= fin:
+            regiones.append(region)
+            fin = ini - longitud
+    unicas = set(regiones)
+    return next(iter(unicas)) if len(unicas) == 1 else None
+
+
 def _detectar_region(texto: str) -> str | None:
-    """Región del postulante. Se ignoran los nombres de lugar dentro de
-    instituciones ("Universidad de Concepción", línea por línea para no
-    comerse la ciudad de la línea siguiente) y se privilegia el encabezado
-    del CV, donde suele ir la dirección."""
-    t = " \n ".join(_RE_UNIVERSIDAD.sub(" ", _norm(l)) for l in texto.splitlines())
-    for zona in (t[:500], t):
-        for r in _REGIONES:
-            if _norm(r) in zona:
-                return r
-        for ciudad, region in _CIUDAD_REGION.items():
-            if re.search(rf"\b{re.escape(ciudad)}\b", zona):
-                return region
-    return None
+    encabezado = []
+    explicitas = []
+    for seccion, linea in _secciones(texto):
+        t = _norm(linea)
+        if seccion != "encabezado":
+            continue
+        if _RE_INTERVALO.search(t):
+            break
+        if m := _RE_RESIDENCIA.search(t):
+            if region := _region_linea(t[m.end():]):
+                explicitas.append(region)
+        elif (len(encabezado) < 10 and len(t) <= 100
+              and not _RE_UBICACION_TRABAJO.search(t)
+              and not PROF.principal(t)):
+            if region := _region_linea(t):
+                encabezado.append(region)
+    unicas = set(explicitas or encabezado)
+    return next(iter(unicas)) if len(unicas) == 1 else None
+
+
+def _experiencia(texto: str, hoy: date | None = None) -> tuple[int | None, str | None]:
+    """Suma la unión de periodos laborales, no el lapso desde el primer año.
+    Fechas solo con año se toman al inicio del año (estimación, no prueba).
+    Declaraciones expresas se usan solo si no hay intervalos interpretables."""
+    hoy = hoy or date.today()
+    ahora = hoy.year * 12 + hoy.month - 1
+    intervalos = []
+    anterior = ""
+    for seccion, linea in _secciones(texto):
+        t = _norm(linea)
+        t = _RE_MES_NOMBRE.sub(lambda m: f"{_MESES[m[1]]}/{m[2]}", t)
+        m = _RE_INTERVALO.search(t)
+        if seccion == "otra":
+            anterior = ""
+            continue
+        if not m:
+            anterior = t
+            continue
+        contexto = (t[:m.start()] + " " + t[m.end():]).strip(" :|,.-()")
+        # Fuera de Experiencia, hace falta un cargo/actividad reconocible en
+        # la línea; se acepta universidad como empleador cuando hay cargo.
+        laboral = bool(PROF.principal(contexto) or FUN.del_cargo(contexto) or
+                       re.search(r"\b(?:analista|profesional|jef\w*|asistente|auxiliar|"
+                                 r"encargad\w*|coordinador\w*|trabaj\w*|operador\w*|"
+                                 r"vendedor\w*|practicante|asesor\w*)\b", contexto))
+        if seccion != "trabajo" and (not laboral or
+                (_RE_ESTUDIO.search(contexto) and
+                 not re.search(r"\b(?:analista|profesional|asistente|auxiliar|"
+                               r"encargad\w*|trabaj\w*|profesor\w* de|docente|"
+                               r"ingenier\w* de|abogad\w* (?:asesor|asociad|litigant)\w*|"
+                               r"enfermer\w* clinic\w*)\b", contexto))):
+            anterior = ""
+            continue
+        if (_RE_ESTUDIO.search(contexto) and not laboral) or (
+                not contexto and _RE_ESTUDIO.search(anterior)):
+            anterior = ""
+            continue
+        inicio = int(m["y1"]) * 12 + int(m["m1"] or 1) - 1
+        fin = ahora if m["actual"] else int(m["y2"]) * 12 + int(m["m2"] or 1) - 1
+        if inicio <= fin <= ahora and 0 < fin - inicio <= 50 * 12:
+            intervalos.append((inicio, fin))
+        anterior = ""
+    if intervalos:
+        acumulado = 0
+        ini, fin = sorted(intervalos)[0]
+        for a, b in sorted(intervalos)[1:]:
+            if a <= fin:
+                fin = max(fin, b)
+            else:
+                acumulado += fin - ini
+                ini, fin = a, b
+        acumulado += fin - ini
+        if acumulado <= 50 * 12:
+            return acumulado // 12, "intervalos"
+    # No convertir "se requieren 5 años" ni una negación en experiencia.
+    for seccion, linea in _secciones(texto):
+        if seccion == "otra":
+            continue
+        t = _norm(linea)
+        if not re.search(r"\b(?:no|sin|requiere[n]?|exige[n]?|minimo|deseable)\b", t):
+            if m := _RE_ANIOS.search(linea):
+                n = int(m.group(1))
+                if 0 < n <= 50:
+                    return n, "declaracion"
+    return None, None
 
 
 def _detectar_anios(texto: str, hoy: date | None = None) -> int | None:
-    if m := _RE_ANIOS.search(texto):
-        v = int(m.group(1))
-        if 0 < v <= 50:
-            return v
-    inicios = [int(m.group(1)) for m in _RE_RANGO_ANIOS.finditer(texto)]
-    if inicios:
-        span = (hoy or date.today()).year - min(inicios)
-        if 0 < span <= 50:
-            return span
-    return None
+    return _experiencia(texto, hoy)[0]
 
 
 def _unicos(valores: Iterable[str], minimo: int, tope: int) -> list[str]:
@@ -410,11 +535,98 @@ def _titulos_por_patron(texto: str) -> list[str]:
     return salida
 
 
+# Diferencias de título que el catálogo amplio agrupa por área. Son señales
+# de texto, no equivalencias legales. El resto del catálogo sigue funcionando
+# como señal de afinidad para no cambiar clasificadores de ofertas.
+_TITULOS_DISTINTOS = {
+    "administrador_publico": r"\badministra(?:cion|dor[ae]?s?) public[ao]s?\b",
+    "ingeniero_comercial": r"\bingenier(?:ia|[oa]s?) comercial(?:es)?\b",
+    "administracion_empresas": r"\b(?:ingenier(?:ia|[oa]s?) en )?administracion de empresas\b",
+    "control_gestion": r"\bingenier(?:ia|[oa]s?) (?:en )?control de gestion\b",
+}
+_RE_ACADEMICO = re.compile(r"\b(?:academic[oa]s?|docentes?|profesor[ae]?s?)\b")
+_RE_GATE = re.compile(r"\b(?:registro|inscripcion|inscrit[oa]|eunacom|licencia de conducir|"
+                      r"licencia clase|certificaci[oó]n|acreditaci[oó]n|habilitaci[oó]n|"
+                      r"postitulo|doctorado|magister|master|especialidad|mencion)\b")
+_RE_EXCLUSION = re.compile(
+    r"\b(?:no (?:se )?(?:acepta[n]?|admite[n]?|considera[n]?|permit[e]n?)|"
+    r"no pueden postular|no podran postular|(?<!no )(?<!no se )(?:se )?excluye[n]?)\s+(?:a\s+)?")
+
+
+def _claves_formacion(texto: str) -> set[str]:
+    t = _norm(texto)
+    precisas = {c for c, patron in _TITULOS_DISTINTOS.items() if re.search(patron, t)}
+    familias = set(PROF.todas(t))
+    if precisas:
+        familias.discard("administracion")
+    # "Control de gestión" (función) y "administración" a secas no prueban
+    # que la persona sea Administrador Público o Ingeniero Comercial.
+    return familias | precisas
+
+
+def _credenciales(texto: str, titulos: list[str]) -> set[str]:
+    propias = set()
+    for seccion, linea in _secciones(texto):
+        t = _norm(linea)
+        if seccion != "encabezado" or _RE_INTERVALO.search(t):
+            break
+        if _RE_NO_TITULO.search(t):
+            continue
+        if seccion == "encabezado" and not _RE_INTERVALO.search(t):
+            # Solo primer título de una línea de encabezado, no profesiones
+            # de equipos que supervisa ni frases sobre funciones.
+            if not re.search(r"\b(?:experiencia|equipo|supervis|gestion de|trabaj|busco|"
+                             r"interes|apoyo|funciones|especialista en)\w*", t):
+                c = PROF.principal(t)
+                k = _claves_formacion(t)
+                if c and c in k:
+                    propias.add(c)
+                elif c == "administracion":
+                    propias |= k & _TITULOS_DISTINTOS.keys()
+    for titulo in titulos:
+        if not _RE_NO_TITULO.search(_norm(titulo)):
+            propias |= _claves_formacion(titulo)
+    return propias
+
+
+# Estas familias agrupan títulos/niveles que pueden no ser equivalentes.
+_FAMILIAS_AMPLIAS = {"administracion", "informatica", "ing_civil", "ing_electrico",
+                     "ambiental", "agronomo", "biologia", "laboratorio", "contador",
+                     "profesor", "periodista", "sociologo"}
+_RE_FORMACION_CONCRETA = re.compile(r"\b(?:titul\w*|carreras?|formacion academica|formacion profesional|estudios formales)\b")
+
+
+def _formacion_concreta(req: str) -> set[str]:
+    # La ventana de relevancia amplia no es evidencia suficiente de título.
+    # Solo frases/líneas explícitas (las listas largas se mantienen como señal
+    # temática para ranking, no como equivalencia).
+    salida = set()
+    for frase in re.split(r"[.;\n]", req):
+        if _RE_FORMACION_CONCRETA.search(frase) and not _RE_EXCLUSION.search(frase):
+            salida |= _claves_formacion(frase)
+    return salida - _FAMILIAS_AMPLIAS
+
+
 def perfil_desde_texto(texto: str, hoy: date | None = None) -> Perfil:
     t = _norm(texto)
-    titulos = _unicos([*_titulos_de_educacion(texto), *_titulos_por_patron(texto)], 8, 4)
-    cargos = _unicos([*(m.group(1) for m in _RE_CARGO_PREVIO.finditer(texto)),
-                      *(m.group("cargo") for m in _RE_CARGO_LINEA.finditer(texto))], 5, 8)
+    # No convertir cargos de empleadores ni formación de terceros en títulos.
+    cabecera = []
+    for seccion, linea in _secciones(texto):
+        if seccion != "encabezado" or _RE_INTERVALO.search(_norm(linea)):
+            break
+        cabecera.append(linea)
+    titulos = _unicos([*_titulos_de_educacion(texto),
+                      *_titulos_por_patron("\n".join(cabecera))], 8, 4)
+    titulos = [v for v in titulos if not _RE_NO_TITULO.search(_norm(v))]
+    laborales = "\n".join(linea for seccion, linea in _secciones(texto)
+                          if seccion != "otra" and
+                          not (_RE_ESTUDIO.search(linea) and
+                               not _RE_CARGO_PREVIO.search(linea) and
+                               not _RE_CARGO_LINEA.search(linea)))
+    cargos = _unicos([*(m.group(1) for m in _RE_CARGO_PREVIO.finditer(laborales)),
+                      *(m.group("cargo") for m in _RE_CARGO_LINEA.finditer(laborales))], 5, 8)
+    anos, fuente = _experiencia(texto, hoy)
+    pendientes = bool(_RE_NO_TITULO.search(_norm("\n".join(cabecera + [linea for seccion, linea in _secciones(texto) if seccion == "otra"]))))
     profesiones = _detectar_profesiones(texto, titulos, cargos)
     areas = list(dict.fromkeys(PROF.POR_CLAVE[c].area for c in profesiones)) \
         or _detectar_areas(t)
@@ -423,7 +635,10 @@ def perfil_desde_texto(texto: str, hoy: date | None = None) -> Perfil:
         funciones=FUN.del_cv(t),
         areas=areas[:3],
         titulos=titulos,
-        anios_experiencia=_detectar_anios(texto, hoy),
+        anios_experiencia=anos,
+        fuente_experiencia=fuente,
+        credenciales=_credenciales(texto, titulos),
+        titulacion_pendiente=pendientes,
         nivel=PROF.POR_CLAVE[profesiones[0]].nivel if profesiones else None,
         region=_detectar_region(texto),
         cargos_previos=cargos,
@@ -478,6 +693,9 @@ def _formacion_exigida(req: str) -> str:
 
 
 def _anios_exigidos(req: str) -> int | None:
+    numeros = {"un": "1", "uno": "1", "dos": "2", "tres": "3", "cuatro": "4",
+               "cinco": "5", "seis": "6", "siete": "7", "ocho": "8", "nueve": "9", "diez": "10"}
+    req = re.sub(r"\b(" + "|".join(numeros) + r")(?=\s+anos?\b)", lambda m: numeros[m[1]], req)
     for patron in _RE_ANIOS_EXIGIDOS:
         if m := patron.search(req):
             v = int(m.group(1))
@@ -494,6 +712,11 @@ class _AnalisisOferta:
     especialidades: tuple[str, ...]
     funciones_cargo: tuple[str, ...] = ()
     tokens_cursos: frozenset[str] = frozenset()
+    formaciones: frozenset[str] = frozenset()
+    formaciones_concretas: frozenset[str] = frozenset()
+    excluidas: frozenset[str] = frozenset()
+    habilitantes: bool = False
+    academico: bool = False
 
 
 #: Lo que no depende del CV se calcula una vez por oferta. Clave: id + hash
@@ -503,14 +726,23 @@ _CACHE_OFERTAS: OrderedDict[tuple, _AnalisisOferta] = OrderedDict()
 _CACHE_MAX = 20_000
 
 
-def _analizar_oferta(oferta: dict[str, Any], cargo: str, req: str) -> _AnalisisOferta:
-    clave = (oferta.get("id"), hash(cargo), hash(req))
+def _analizar_oferta(oferta: dict[str, Any], cargo: str, req: str, req_lineas: str = "") -> _AnalisisOferta:
+    clave = (oferta.get("id"), hash(cargo), hash(req), hash(req_lineas))
     if (hit := _CACHE_OFERTAS.get(clave)) is not None:
         _CACHE_OFERTAS.move_to_end(clave)
         return hit
+    formacion = _formacion_exigida(req)
+    fragmentos = re.split(r"[.;\n]|(?=\bno (?:se )?(?:acepta|admite|considera|permite))", req)
+    excluidas = frozenset(c for frase in fragmentos if (m := _RE_EXCLUSION.search(frase))
+                           for c in _claves_formacion(frase[m.end():]))
     a = _AnalisisOferta(
         profs_cargo=tuple(PROF.todas(cargo)),
-        profs_req=tuple(PROF.todas(_formacion_exigida(req))) if req else (),
+        profs_req=tuple(PROF.todas(formacion)) if req else (),
+        formaciones=frozenset(_claves_formacion(formacion) - excluidas),
+        formaciones_concretas=frozenset(_formacion_concreta(req_lineas or req) - excluidas),
+        excluidas=excluidas,
+        habilitantes=bool(_RE_GATE.search(req)),
+        academico=bool(_RE_ACADEMICO.search(cargo)),
         anios_exigidos=_anios_exigidos(req) if req else None,
         especialidades=tuple(e.strip() for e in _RE_ESPECIALIDAD.findall(req) if e.strip()),
         funciones_cargo=tuple(FUN.del_cargo(cargo)),
@@ -533,18 +765,42 @@ def afinidad(perfil: Perfil, oferta: dict[str, Any]) -> Resultado:
     puntaje = 0
     nucleo = False
     solo_afin = False
+    evidencia_alta = False
+    limite_media = False
 
     cargo = _norm(oferta.get("cargo"))
-    req = _norm(oferta.get("requisitos"))[:4000]
+    req_lineas = "\n".join(_norm(l) for l in (oferta.get("requisitos") or "").splitlines())[:4000]
+    req = _norm(req_lineas)
     tokens_cargo = _tokens(cargo)
 
     # 1) Profesión: la señal principal. Se busca en el cargo y en lo que las
     #    bases dicen de título/carrera. (No se usa ofertas.area_profesional:
     #    viene mal clasificado en muchas ofertas.)
-    analisis = _analizar_oferta(oferta, cargo, req)
+    analisis = _analizar_oferta(oferta, cargo, req, req_lineas)
     profs_cargo = analisis.profs_cargo
     profs_of = list(dict.fromkeys(analisis.profs_cargo + analisis.profs_req))
     propias = set(perfil.profesiones)
+    propias_formacion = perfil.credenciales
+    if analisis.excluidas & propias_formacion:
+        return Resultado(oferta, 0, "baja", reparos=["Los requisitos excluyen la formación que menciona tu CV"])
+    # La docencia escolar requiere evidencia de pedagogía; un grado de otra
+    # disciplina por sí solo no demuestra experiencia o idoneidad académica.
+    docencia = "profesor" in propias_formacion or any(_RE_ACADEMICO.search(_norm(c)) for c in perfil.cargos_previos)
+    if analisis.academico and not docencia:
+        return Resultado(oferta, 0, "baja", reparos=["No vemos formación docente ni experiencia académica en tu CV"])
+    # Cuando los requisitos mencionan titulaciones precisas de gestión, no
+    # equiparar el grupo amplio del catálogo con un título concreto.
+    gestion_exigida = analisis.formaciones & _TITULOS_DISTINTOS.keys()
+    if gestion_exigida and not (analisis.formaciones & propias_formacion):
+        if (gestion_exigida & analisis.formaciones_concretas and
+                not re.search(r"\b(?:afin(?:es)?|equivalente[s]?|relacionad[oa]s?|otras carreras)\b", req)
+                and re.search(r"(?<!no )\bexcluyente\b", req) and propias_formacion):
+            return Resultado(oferta, 0, "baja", reparos=["Mencionan un título específico excluyente distinto al de tu CV"])
+        limite_media = True
+        reparos.append("Revisa el título específico solicitado; pertenecer al área de gestión no prueba equivalencia")
+    if perfil.titulacion_pendiente:
+        limite_media = True
+        reparos.append("El CV menciona estudios o titulación pendiente; verifica el título habilitante")
     # Si el CARGO nombra una profesión de campo regulado (salud, educación,
     # derecho, social) que el postulante no tiene, no hay calce posible por
     # más que las bases mencionen otras carreras ("Psicólogo/a de
@@ -563,10 +819,11 @@ def afinidad(perfil: Perfil, oferta: dict[str, Any]) -> Resultado:
             nucleo = True
             if exactas[0] in profs_cargo:
                 puntaje += 60
-                razones.append(f"El cargo es de tu profesión ({_etiquetas(exactas[:1])})")
+                razones.append(f"El cargo menciona tu perfil profesional ({_etiquetas(exactas[:1])})")
             else:
                 puntaje += 50
-                razones.append(f"Las bases aceptan tu formación ({_etiquetas(exactas[:1])})")
+                razones.append(f"Los requisitos mencionan un área relacionada con tu perfil ({_etiquetas(exactas[:1])})")
+            evidencia_alta = bool(analisis.formaciones_concretas & propias_formacion) and not perfil.titulacion_pendiente
         else:
             afines = [c for c in profs_of
                       if PROF.POR_CLAVE[c].campo not in PROF.CAMPOS_ESTRICTOS
@@ -611,8 +868,8 @@ def afinidad(perfil: Perfil, oferta: dict[str, Any]) -> Resultado:
 
     # 4) Región.
     region_of = oferta.get("region")
-    if perfil.region and region_of:
-        if _norm(perfil.region) in _norm(region_of):
+    if perfil.region and region_of and _norm(perfil.region) != "nacional" and _norm(region_of) != "nacional":
+        if perfil.region == _region_linea(region_of):
             puntaje += 15
             razones.append(f"Está en tu región ({region_of})")
         else:
@@ -620,7 +877,6 @@ def afinidad(perfil: Perfil, oferta: dict[str, Any]) -> Resultado:
             reparos.append(f"Se ubica en {region_of}")
 
     if req:
-        tokens_req = _tokens(req)
         # 5) Cursos y certificaciones del CV que las bases mencionan.
         # Solo contra lo que las bases dicen de cursos/capacitación, y por
         # frase ("control de gestión", "gestión de proyectos"), no por palabra
@@ -629,11 +885,12 @@ def afinidad(perfil: Perfil, oferta: dict[str, Any]) -> Resultado:
                   if _bigramas(_norm(c)) & analisis.tokens_cursos]
         if cursos:
             puntaje += min(10, 5 * len(cursos))
-            razones.append("Las bases valoran lo que acreditas: " + "; ".join(cursos[:2]))
+            razones.append("Los requisitos mencionan cursos de tu CV: " + "; ".join(cursos[:2]))
         # 6) Experiencia exigida.
         exigidos = analisis.anios_exigidos
         if exigidos:
             plural = "s" if exigidos > 1 else ""
+            limite_media = True  # duración general no prueba experiencia específica/certificada
             if perfil.anios_experiencia is None:
                 reparos.append(f"Piden {exigidos} año{plural} de experiencia "
                                "(no pudimos deducirla de tu CV)")
@@ -643,29 +900,39 @@ def afinidad(perfil: Perfil, oferta: dict[str, Any]) -> Resultado:
                                f"detectamos ~{perfil.anios_experiencia}")
             else:
                 puntaje += 10
-                razones.append(f"Cumples la experiencia pedida ({exigidos} año{plural})")
+                fuente = "declarados" if perfil.fuente_experiencia == "declaracion" else "estimados"
+                razones.append(f"El CV indica {perfil.anios_experiencia} años generales {fuente}; contrasta los {exigidos} año{plural} solicitados con las bases")
         # 7) Especialidad exigida (p. ej. médicos) que el CV no muestra.
         especialidades = analisis.especialidades
+        if especialidades:
+            limite_media = True
         if especialidades and not any(
                 e.split()[-1] in perfil.texto_norm and "especiali" in perfil.texto_norm
                 for e in especialidades):
             puntaje -= 15
             reparos.append("Exigen especialidad en " + " o ".join(especialidades[:3])
                            + "; no la vemos en tu CV")
+        if analisis.habilitantes:
+            limite_media = True
+            reparos.append("Verifica en las bases los registros, licencias, especialidades o acreditaciones solicitadas")
     else:
+        limite_media = True
         reparos.append("La oferta no publica requisitos en texto; revisa las bases")
 
     # Cargo de nivel técnico/administrativo para un perfil profesional:
     # se muestra (puede interesar) pero baja y se avisa.
     if perfil.nivel == "Profesional" and _RE_CARGO_TECNICO.search(cargo) \
-            and not _RE_CARGO_PROFESIONAL.search(cargo):
+            and not _RE_CARGO_PROFESIONAL.search(cargo) \
+            and not any(PROF.POR_CLAVE[c].nivel == "Profesional" for c in profs_cargo):
         puntaje -= 25
         solo_afin = True
         reparos.append("Es un cargo de nivel técnico o administrativo")
 
     banda = "alta" if puntaje >= 70 else "media" if puntaje >= 45 else "baja"
-    if solo_afin and banda == "alta":
-        banda = "media"          # afín no es tu profesión exacta
+    if banda == "alta" and (solo_afin or limite_media or not evidencia_alta):
+        banda = "media"
+        if not evidencia_alta:
+            reparos.append("No pudimos contrastar un título o requisito concreto de tu CV con los requisitos")
     return Resultado(oferta=oferta, puntaje=puntaje, banda=banda,
                      razones=razones, reparos=reparos, nucleo=nucleo)
 
@@ -676,5 +943,6 @@ def rankear(perfil: Perfil, ofertas: Iterable[dict[str, Any]],
     o no tienen ninguna señal de fondo."""
     res = [r for r in (afinidad(perfil, o) for o in ofertas)
            if r.nucleo and r.puntaje >= minimo]
-    res.sort(key=lambda r: (-r.puntaje, str(r.oferta.get("fecha_cierre") or "9999")))
+    res.sort(key=lambda r: ({"alta": 0, "media": 1, "baja": 2}[r.banda], -r.puntaje,
+                            str(r.oferta.get("fecha_cierre") or "9999")))
     return res[:top]
