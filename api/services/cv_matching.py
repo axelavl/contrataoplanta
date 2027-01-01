@@ -132,7 +132,7 @@ _RE_CAPACITACION = re.compile(
 # "experiencia mínima de 3 años", "desde 3 años de experiencia".
 _RE_ANIOS_EXIGIDOS = (
     re.compile(r"(\d{1,2})\s*(?:a\s*\d{1,2}\s*)?anos?(?:\s+de)?\s+(?:experiencia|ejercicio)"),
-    re.compile(r"experiencia\s+(?:\w+\s+){0,3}?(?:de\s+)?(\d{1,2})\s*anos?"),
+    re.compile(r"experiencia\s*:?\s+(?:\w+\s+){0,5}?(?:de\s+)?(\d{1,2})\s*anos?"),
 )
 _RE_ESPECIALIDAD = re.compile(
     r"(?:con\s+)?especialidad(?:es)?\s+(?:en\s+)?((?:[a-z]+\s?){1,4}?)(?=\s+o\s|\s+y\s|,|\(|\.|$)")
@@ -543,6 +543,7 @@ _TITULOS_DISTINTOS = {
     "ingeniero_comercial": r"\bingenier(?:ia|[oa]s?) comercial(?:es)?\b",
     "administracion_empresas": r"\b(?:ingenier(?:ia|[oa]s?) en )?administracion de empresas\b",
     "control_gestion": r"\bingenier(?:ia|[oa]s?) (?:en )?control de gestion\b",
+    "industrial_minas": r"\bingenier(?:ia|[oa]s?) civil industrial (?:en|de|mencion) minas\b",
 }
 _RE_ACADEMICO = re.compile(r"\b(?:academic[oa]s?|docentes?|profesor[ae]?s?)\b")
 _RE_GATE = re.compile(r"\b(?:registro|inscripcion|inscrit[oa]|eunacom|licencia de conducir|"
@@ -557,8 +558,10 @@ def _claves_formacion(texto: str) -> set[str]:
     t = _norm(texto)
     precisas = {c for c, patron in _TITULOS_DISTINTOS.items() if re.search(patron, t)}
     familias = set(PROF.todas(t))
-    if precisas:
+    if precisas & (_TITULOS_DISTINTOS.keys() - {"industrial_minas"}):
         familias.discard("administracion")
+    if "industrial_minas" in precisas and not re.search(r"\bingenier(?:ia|[oa]s?) civil industrial\b(?! (?:en|de|mencion) minas)", t):
+        familias.discard("ing_industrial")
     # "Control de gestión" (función) y "administración" a secas no prueban
     # que la persona sea Administrador Público o Ingeniero Comercial.
     return familias | precisas
@@ -581,7 +584,7 @@ def _credenciales(texto: str, titulos: list[str]) -> set[str]:
                 k = _claves_formacion(t)
                 if c and c in k:
                     propias.add(c)
-                elif c == "administracion":
+                elif c in {"administracion", "ing_industrial"}:
                     propias |= k & _TITULOS_DISTINTOS.keys()
     for titulo in titulos:
         if not _RE_NO_TITULO.search(_norm(titulo)):
@@ -790,7 +793,11 @@ def afinidad(perfil: Perfil, oferta: dict[str, Any]) -> Resultado:
         return Resultado(oferta, 0, "baja", reparos=["No vemos formación docente ni experiencia académica en tu CV"])
     # Cuando los requisitos mencionan titulaciones precisas de gestión, no
     # equiparar el grupo amplio del catálogo con un título concreto.
-    gestion_exigida = analisis.formaciones & _TITULOS_DISTINTOS.keys()
+    gestion_exigida = analisis.formaciones & (_TITULOS_DISTINTOS.keys() - {"industrial_minas"})
+    if ("industrial_minas" in analisis.formaciones_concretas and
+            not (analisis.formaciones_concretas & propias_formacion)):
+        limite_media = True
+        reparos.append("Los requisitos mencionan Ingeniería Civil Industrial en Minas; verifica esa especialización en las bases")
     if gestion_exigida and not (analisis.formaciones & propias_formacion):
         if (gestion_exigida & analisis.formaciones_concretas and
                 not re.search(r"\b(?:afin(?:es)?|equivalente[s]?|relacionad[oa]s?|otras carreras)\b", req)
