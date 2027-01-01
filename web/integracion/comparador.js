@@ -203,9 +203,12 @@
     }));
 
     function plazoTxt(o) {
-      const pl = global.FichaOferta?.diasLabel(o.diasRestantes, null, o.estado);
-      const cls = pl?.estado === 'closed' ? 'urg' : (pl?.estado || 'unknown');
-      const t = pl?.txt || 'Estado no confirmado';
+      const pl = global.FichaOferta?.diasLabel?.(o.diasRestantes, null, o.estado);
+      const cls = pl?.estado === 'closed' || o.estado === 'closed' ? 'urg' : (pl?.estado || 'unknown');
+      const t = pl?.txt || (o.estado === 'closed' ? 'Postulaciones cerradas según el portal'
+        : o.estado === 'upcoming' ? 'Próximamente'
+        : o.estado === 'closing_today' ? 'Cierra hoy · confirma la hora en las bases'
+        : o.estado === 'active' ? 'Disponible según el portal · confirma el plazo' : 'Estado no confirmado');
       return `<span class="cop-cmp-plazo is-${cls}">${escHtml(t)}</span>`;
     }
   }
