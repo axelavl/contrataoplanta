@@ -2861,7 +2861,7 @@ function _mostrarErrorDetalle(ofertaId, err) {
 
 async function abrirModal(ofertaId) {
   window.track?.('offer-view', { id: ofertaId });
-  if (window.FichaOferta) {
+  if (typeof window.FichaOferta?.diasLabel === 'function') {
     try { return await abrirFichaOferta(ofertaId); }
     catch (e) { console.warn('[ficha] fallo, uso modal legacy', e); }
   }
@@ -2985,8 +2985,12 @@ async function _abrirModalLegacy(ofertaId) {
   _toggleSection('sec-req-especialidades', false);
   _toggleSection('sec-req-competencias', false);
   _toggleSection('sec-req-documentos', false);
-  document.getElementById('modal-btn-postular').onclick = null;
+  const _btnLoading = document.getElementById('modal-btn-postular');
+  _btnLoading.onclick = null;
+  _btnLoading.disabled = true;
+  _btnLoading.textContent = 'Consultando aviso…';
   document.getElementById('modal-btn-bases').style.display = 'none';
+  document.getElementById('modal-btn-bases').onclick = null;
   const alertBox = document.getElementById('modal-plazo-alert');
   alertBox.className = 'modal-plazo-alert status-unknown';
   document.getElementById('modal-plazo-icon').textContent = '•';
@@ -3024,6 +3028,8 @@ async function _abrirModalLegacy(ofertaId) {
         : '💰 Renta bruta';
     }
     const detalle = plazoDetalle(o);
+    const tituloPostula = document.querySelector('#modal-postulacion-wrap .modal-seccion-titulo');
+    if (tituloPostula) tituloPostula.textContent = ['active', 'closing_today'].includes(getOfertaEstado(o).key) ? 'Cómo postular' : 'Instrucciones del aviso (referencia)';
 
     // Jerarquía visual del header:
     //   - kicker: sector (etiqueta institucional secundaria, en mayúsculas)
