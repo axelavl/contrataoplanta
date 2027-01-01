@@ -54,7 +54,7 @@ function getFavs() {
   // render de favoritos. Ante error, tratamos como lista vacía.
   try {
     const v = JSON.parse(localStorage.getItem(FAV_KEY) || '[]');
-    return Array.isArray(v) ? v : [];
+    return Array.isArray(v) ? v.filter(f => f && Number.isSafeInteger(Number(f.id)) && Number(f.id) > 0).map(f => ({ ...f, id: Number(f.id) })) : [];
   } catch {
     return [];
   }
@@ -63,36 +63,96 @@ function setFavs(favs) {
   localStorage.setItem(FAV_KEY, JSON.stringify(favs));
 }
 
-// "Hoy" en hora de Chile, independiente de la zona del navegador. El backend
-// (OFFER_STATUS_SQL / dias_restantes) evalúa el cierre en America/Santiago; si
-// acá usáramos new Date() local, un usuario fuera de Chile —o cualquiera en las
-// últimas horas del día chileno— vería un conteo de días distinto al del
-// listado principal y al detalle que devuelve la API.
-function hoyEnSantiago() {
-  try {
-    // en-CA da formato YYYY-MM-DD, fácil de descomponer.
-    const partes = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'America/Santiago', year: 'numeric', month: '2-digit', day: '2-digit',
-    }).format(new Date());
-    const [y, m, d] = partes.split('-').map(Number);
-    return new Date(y, m - 1, d);
-  } catch {
-    const h = new Date(); h.setHours(0, 0, 0, 0); return h;
-  }
-}
-
-function diasRestantes(fechaStr) {
-  if (!fechaStr) return null;
-  const hoy = hoyEnSantiago();
-  const cierre = new Date(fechaStr + 'T00:00:00');
-  return Math.round((cierre - hoy) / 86400000);
-}
-
+// Las fechas guardadas son referencias, no evidencia de vigencia.
 function formatFecha(fechaStr) {
-  if (!fechaStr) return null;
-  const [y, m, d] = fechaStr.split('-');
-  const meses = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
-  return `${parseInt(d)} de ${meses[parseInt(m)-1]} de ${y}`;
+  if (typeof fechaStr !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(fechaStr)) return null;
+  const [y, m, d] = fechaStr.split('-').map(Number);
+  const fecha = new Date(Date.UTC(y, m - 1, d));
+  if (fecha.getUTCFullYear() !== y || fecha.getUTCMonth() !== m - 1 || fecha.getUTCDate() !== d) return null;
+  return new Intl.DateTimeFormat('es-CL', { timeZone: 'UTC', dateStyle: 'long' }).format(fecha);
+}
+
+const estadosValidos = ['active', 'closing_today', 'upcoming', 'closed', 'unknown'];
+const estadoActual = o => estadosValidos.includes(o?.estado) ? o.estado : 'unknown';
+const abierta = o => ['active', 'closing_today'].includes(estadoActual(o));
+const diasApi = o => Number.isInteger(o?.dias_restantes) ? o.dias_restantes : null;
+function plazoActual(o, fecha) {
+  const dias = diasApi(o), estado = estadoActual(o);
+  const shared = window.FichaOferta?.diasLabel?.(dias, fecha, estado);
+  if (shared) return shared.txt;
+  // Compatibilidad si el componente compartido no se cargó o es una versión
+  // anterior: no convertir una fecha o el número de días en vigencia.
+  const label = estado === 'closed' ? 'Postulaciones cerradas según el portal'
+    : estado === 'upcoming' ? 'Próximamente'
+    : estado === 'closing_today' ? 'Cierra hoy · confirma la hora en las bases'
+    : estado === 'active' ? 'Disponible según el portal · confirma el plazo'
+    : 'Estado no confirmado';
+  return label + (fecha ? ' · Fecha de cierre informada: ' + fecha : '');
+}
+function urlSegura(s) {
+  try { const u = new URL(s); return ['https:', 'http:'].includes(u.protocol) && !u.username && !u.password ? u.href : null; }
+  catch { return null; }
+}
+function avisoUrl(o) { return o.url_oferta_valida === false ? null : urlSegura(o.url_oferta); }
+function basesUrl(o) {
+  const b = o.url_bases_valida === false ? null : urlSegura(o.url_bases);
+  if (!b || b === urlSegura(o.url_oferta)) return null;
+  const u = new URL(b);
+  return ['empleospublicos.cl','www.empleospublicos.cl'].includes(u.hostname) && !u.search &&
+    ['/', '/index.aspx'].includes(u.pathname.toLowerCase()) ? null : b;
+}
+
+// GET acotados: cuatro peticiones simultáneas y hasta 50 por tanda. Ninguna
+// respuesta actualiza localStorage ni elimina favoritos, incluso 404 o 5xx.
+const verificacion = new Map();
+const MAX_POR_TANDA = 50;
+let actualizando = false;
+async function obtenerOferta(id) {
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error('ID inválido');
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch(`${API_BASE}/api/ofertas/${id}`, { signal: controller.signal, cache: 'no-store' });
+    if (!res.ok) throw new Error(String(res.status));
+    const o = await res.json();
+    if (!o || Number(o.id) !== id) throw new Error('Respuesta inválida');
+    return o;
+  } finally { clearTimeout(timeout); }
+}
+async function actualizarFavoritos() {
+  if (actualizando) return;
+  const favs = getFavs();
+  const ids = [...new Set(favs.map(f => f.id))];
+  if (!ids.length) return;
+  const pendientes = ids.filter(id => !verificacion.has(id));
+  if (!pendientes.length) { verificacion.clear(); renderFavs(); }
+  const lote = (pendientes.length ? pendientes : ids).slice(0, MAX_POR_TANDA);
+  actualizando = true;
+  const btn = document.getElementById('fav-refresh');
+  const msg = document.getElementById('fav-refresh-status');
+  if (btn) btn.disabled = true;
+  if (msg) msg.textContent = 'Consultando estado de las ofertas…';
+  let next = 0;
+  async function worker() {
+    while (next < lote.length) {
+      const id = lote[next++];
+      const prev = verificacion.get(id);
+      try {
+        const o = await obtenerOferta(id);
+        if (verificacion.get(id) === prev && getFavs().some(f => f.id === id)) verificacion.set(id, { o });
+      } catch (e) {
+        if (verificacion.get(id) === prev && getFavs().some(f => f.id === id)) verificacion.set(id, { error: e.message === '404' ? 'Aviso no encontrado en el portal' : 'Estado no disponible ahora' });
+      }
+    }
+  }
+  try { await Promise.all(Array.from({ length: Math.min(4,lote.length) }, worker)); }
+  finally {
+    actualizando = false;
+    if (btn) btn.disabled = false;
+    const quedan = getFavs().filter(f => !verificacion.has(f.id)).length;
+    if (msg) msg.textContent = quedan ? `Quedan ${quedan} por consultar; puedes actualizar la siguiente tanda.` : 'Consulta terminada. Los estados no disponibles conservan su favorito.';
+    renderFavs();
+  }
 }
 
 function formatGuardado(isoStr) {
@@ -101,7 +161,7 @@ function formatGuardado(isoStr) {
 }
 
 function escHtml(s) {
-  return (s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 
 // formatRichText vive en rich-text.js (window.formatRichText).
@@ -121,27 +181,25 @@ function renderFavs() {
   document.getElementById('empty-state').style.display = 'none';
 
   document.getElementById('favs-grid').innerHTML = favs.map(f => {
-    const dias = diasRestantes(f.fecha_cierre);
-    let cierreHtml = '';
-    if (dias === null) {
-      cierreHtml = `<span class="fav-cierre fav-cierre--sin">Sin fecha de cierre</span>`;
-    } else if (dias < 0) {
-      cierreHtml = `<span class="fav-cierre fav-cierre--urgente">✕ Proceso cerrado</span>`;
-    } else if (dias <= 2) {
-      cierreHtml = `<span class="fav-cierre fav-cierre--urgente">⚡ Cierra en ${dias === 0 ? 'hoy' : dias + (dias===1?' día':' días')}</span>`;
-    } else if (dias <= 7) {
-      cierreHtml = `<span class="fav-cierre fav-cierre--pronto">⏱ Cierra en ${dias} ${dias === 1 ? 'día' : 'días'}</span>`;
-    } else {
-      cierreHtml = `<span class="fav-cierre fav-cierre--ok"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="vertical-align:-2px;margin-right:3px" aria-hidden="true"><rect x="3" y="4.5" width="18" height="17" rx="2"/><path d="M16 2.5v4M8 2.5v4M3 10h18"/></svg>${formatFecha(f.fecha_cierre)}</span>`;
-    }
+    const latest = verificacion.get(f.id);
+    const o = latest?.o;
+    const dato = o || f;
+    const estado = estadoActual(o);
+    const dias = diasApi(o);
+    const fecha = formatFecha(dato.fecha_cierre);
+    const txt = latest?.error || plazoActual(o, o ? fecha : null);
+    const cls = estado === 'closed' || estado === 'closing_today' || (estado === 'active' && dias != null && dias <= 2)
+      ? 'urgente' : (estado === 'active' && dias != null && dias <= 7 ? 'pronto' : (estado === 'active' ? 'ok' : 'sin'));
+    const cierreHtml = `<span class="fav-cierre fav-cierre--${cls}">${escHtml(txt)}</span>` +
+      (!o && fecha ? `<div class="fav-guardado">Fecha guardada (sin revalidar): ${escHtml(fecha)}</div>` : '');
 
     return `
     <div class="fav-card" id="fav-card-${f.id}">
       <div class="fav-card-body">
-        <div class="fav-card-kicker">${f.institucion || 'Institución pública'}</div>
-        <div class="fav-card-cargo">${f.cargo || 'Cargo'}</div>
+        <div class="fav-card-kicker">${escHtml(dato.institucion || 'Institución pública')}</div>
+        <div class="fav-card-cargo">${escHtml(dato.cargo || 'Cargo')}</div>
         <div class="fav-badges">
-          ${f.region ? `<span class="fav-badge fav-badge-region">🗺 ${f.region}</span>` : ''}
+          ${dato.region ? `<span class="fav-badge fav-badge-region">🗺 ${escHtml(dato.region)}</span>` : ''}
         </div>
         ${cierreHtml}
         <div class="fav-guardado">${f.guardado_en ? formatGuardado(f.guardado_en) : ''}</div>
@@ -160,18 +218,33 @@ function renderFavs() {
 function eliminarFav(id) {
   let favs = getFavs().filter(f => f.id !== id);
   setFavs(favs);
+  verificacion.delete(id);
   renderFavs();
 }
 
 // ── Modal ──────────────────────────────────────────────────────────
 // Punto de entrada: usa la ficha compartida (FichaOferta) si está cargada;
 // si no (o si falla), cae al modal legacy de esta página.
+let detalleGeneracion = 0;
 async function abrirModal(ofertaId) {
-  if (window.FichaOferta) {
-    try { return await abrirFichaFav(ofertaId); }
-    catch (e) { console.warn('[ficha fav] fallo, uso modal legacy', e); }
+  const token = ++detalleGeneracion;
+  try {
+    const o = await obtenerOferta(ofertaId);
+    if (token !== detalleGeneracion || !getFavs().some(f => f.id === ofertaId)) return;
+    verificacion.set(ofertaId, { o });
+    renderFavs();
+    if (typeof window.FichaOferta?.diasLabel === 'function') {
+      try { return abrirFichaFav(o); }
+      catch (e) { console.warn('[ficha fav] fallo, uso modal legacy'); }
+    }
+    return _abrirModalLegacy(o);
+  } catch (err) {
+    if (token !== detalleGeneracion || !getFavs().some(f => f.id === ofertaId)) return;
+    verificacion.set(ofertaId, { error: err.message === '404' ? 'Aviso no encontrado en el portal' : 'Estado no disponible ahora' });
+    renderFavs();
+    const msg = document.getElementById('fav-refresh-status');
+    if (msg) msg.textContent = 'No se pudo cargar el detalle. Tu favorito se conserva.';
   }
-  return _abrirModalLegacy(ofertaId);
 }
 
 // Adapta el objeto de la API al esquema de FichaOferta (versión autónoma de
@@ -191,8 +264,9 @@ function normalizarOfertaFav(o) {
   };
   let portal = null;
   try { if (o.url_oferta) portal = new URL(o.url_oferta).hostname.replace(/^www\./, ''); } catch (e) { /* noop */ }
-  const dias = (typeof o.dias_restantes === 'number') ? o.dias_restantes : diasRestantes(o.fecha_cierre);
+  const dias = diasApi(o);
   return {
+    id: o.id, estado: estadoActual(o),
     cargo: o.cargo || '', institucion: o.institucion || '', verificada: false,
     sector: o.sector || '', tipo: tipoEtiqueta(o.tipo_contrato) || '',
     region: o.region || '', comuna: o.ciudad || '', jornada: o.jornada || '',
@@ -201,8 +275,8 @@ function normalizarOfertaFav(o) {
     fechaCierre: o.fecha_cierre ? formatFecha(o.fecha_cierre) : null,
     diasRestantes: dias,
     portal,
-    portalUrl: o.url_oferta || null,
-    basesUrl: (o.url_bases_valida === false) ? null : (o.url_bases || null),
+    portalUrl: avisoUrl(o),
+    basesUrl: basesUrl(o),
     objetivo: (sem && sem.objetivo) || null,
     funciones: (sem && sem.funciones) || [],
     requisitos: {
@@ -211,20 +285,18 @@ function normalizarOfertaFav(o) {
     },
     condiciones: (sem && sem.condiciones) || [],
     comoPostular: (sem && sem.postulacion) || [],
-    email: _correoOferta ? _correoOferta.email : null,
-    emailLabel: _correoOferta ? _correoOferta.label : null,
+    email: o.email_postulacion || o.email_consultas || (_correoOferta ? _correoOferta.email : null),
+    emailLabel: o.email_postulacion ? 'Correo de postulación' : o.email_consultas ? 'Correo de consultas' : (_correoOferta ? _correoOferta.label : null),
+    emailConsultas: o.email_consultas !== o.email_postulacion ? o.email_consultas : null,
     shareUrl: (o.id != null ? (location.origin + window.rutaOferta(o.id, o.cargo)) : (o.url_oferta || null)),
   };
 }
 
-async function abrirFichaFav(ofertaId) {
-  const res = await fetch(`${API_BASE}/api/ofertas/${ofertaId}`);
-  if (!res.ok) throw new Error(res.status);
-  const o = await res.json();
+function abrirFichaFav(o) {
   FichaOferta.abrir(normalizarOfertaFav(o), {
     guardada: getFavs().some((f) => f.id === o.id),
-    onPostular: () => { const u = o.url_oferta || o.url_bases; if (u) window.open(u, '_blank', 'noopener'); },
-    onBases: () => { if (o.url_bases) window.open(o.url_bases, '_blank', 'noopener'); },
+    onPostular: () => { const u = avisoUrl(o); if (u && abierta(o)) window.open(u, '_blank', 'noopener,noreferrer'); },
+    onBases: () => { const u = basesUrl(o); if (u) window.open(u, '_blank', 'noopener,noreferrer'); },
     onGuardar: () => {
       toggleFavorito(o);
       if (!getFavs().some((f) => f.id === o.id)) {
@@ -244,12 +316,18 @@ async function abrirFichaFav(ofertaId) {
   });
 }
 
-async function _abrirModalLegacy(ofertaId) {
+function _abrirModalLegacy(o) {
   const modal = document.getElementById('modal');
   modal.classList.add('open');
   document.body.style.overflow = 'hidden';
 
   // Reset
+  const btnPostular = document.getElementById('modal-btn-postular');
+  btnPostular.disabled = true;
+  btnPostular.onclick = null;
+  btnPostular.textContent = 'Enlace al aviso no disponible';
+  document.getElementById('modal-btn-favorito').onclick = null;
+  document.getElementById('modal-btn-compartir').onclick = null;
   document.getElementById('modal-kicker').textContent = '…';
   document.getElementById('modal-cargo').textContent = 'Cargando…';
   document.getElementById('modal-badges').innerHTML = '';
@@ -261,10 +339,6 @@ async function _abrirModalLegacy(ofertaId) {
   document.getElementById('modal-descripcion').innerHTML = '';
 
   try {
-    const res = await fetch(`${API_BASE}/api/ofertas/${ofertaId}`);
-    if (!res.ok) throw new Error(res.status);
-    const o = await res.json();
-
     document.getElementById('modal-kicker').textContent =
       [o.institucion, o.sector].filter(Boolean).join(' · ').toUpperCase();
     document.getElementById('modal-cargo').textContent = o.cargo || '—';
@@ -273,8 +347,8 @@ async function _abrirModalLegacy(ofertaId) {
     const tipoCls = tipoClase(o.tipo_contrato);
     const tipoLbl = tipoEtiqueta(o.tipo_contrato);
     const badgesHTML = [
-      `<span class="badge ${tipoCls}">${tipoLbl}</span>`,
-      o.region        ? `<span class="badge badge-region">🗺 ${o.region}${o.ciudad ? ' · ' + o.ciudad : ''}</span>` : '',
+      `<span class="badge ${tipoCls}">${escHtml(tipoLbl)}</span>`,
+      o.region        ? `<span class="badge badge-region">🗺 ${escHtml(o.region)}${o.ciudad ? ' · ' + escHtml(o.ciudad) : ''}</span>` : '',
     ].filter(Boolean).join('');
     document.getElementById('modal-badges').innerHTML = badgesHTML;
 
@@ -288,22 +362,10 @@ async function _abrirModalLegacy(ofertaId) {
     document.getElementById('modal-tipo-contrato').textContent = tipoLbl;
     document.getElementById('modal-jornada').textContent = o.jornada || '—';
 
-    const diasR = diasRestantes(o.fecha_cierre);
     const cierreEl = document.getElementById('modal-cierre');
-    if (!o.fecha_cierre) {
-      cierreEl.textContent = 'Sin fecha'; cierreEl.style.color = '';
-    } else if (diasR < 0) {
-      cierreEl.textContent = 'Proceso cerrado'; cierreEl.style.color = 'var(--rojo)';
-    } else if (diasR <= 2) {
-      cierreEl.textContent = `${formatFecha(o.fecha_cierre)} (¡${diasR === 0 ? 'hoy' : diasR + (diasR === 1 ? ' día' : ' días')}!)`;
-      cierreEl.style.color = 'var(--rojo)';
-    } else if (diasR <= 7) {
-      cierreEl.textContent = formatFecha(o.fecha_cierre);
-      cierreEl.style.color = 'var(--naran)';
-    } else {
-      cierreEl.textContent = formatFecha(o.fecha_cierre);
-      cierreEl.style.color = 'var(--verde)';
-    }
+    const fecha = formatFecha(o.fecha_cierre);
+    cierreEl.textContent = plazoActual(o, fecha);
+    cierreEl.style.color = '';
 
     // Requisitos y descripción con formato enriquecido
     const reqHtml = formatRichText(o.requisitos_texto || o.requisitos || '');
@@ -314,8 +376,10 @@ async function _abrirModalLegacy(ofertaId) {
     document.getElementById('modal-descripcion').innerHTML = descHtml || '<p>—</p>';
 
     // Botones
-    const urlPostular = o.url_oferta || o.url_bases || '#';
-    document.getElementById('modal-btn-postular').onclick = () => window.open(urlPostular, '_blank');
+    const urlPostular = avisoUrl(o);
+    btnPostular.disabled = !urlPostular;
+    btnPostular.textContent = urlPostular ? (abierta(o) ? 'Ir al portal de postulación →' : 'Ver aviso oficial ↗') : 'Enlace al aviso no disponible';
+    btnPostular.onclick = urlPostular ? () => window.open(urlPostular, '_blank', 'noopener,noreferrer') : null;
 
     // Favorito — en esta página siempre está guardado, se puede eliminar
     const btnFav = document.getElementById('modal-btn-favorito');
@@ -341,13 +405,14 @@ async function _abrirModalLegacy(ofertaId) {
 
 function cerrarModal(e, force) {
   if (force || e?.target === document.getElementById('modal')) {
+    detalleGeneracion++;
     document.getElementById('modal').classList.remove('open');
     document.body.style.overflow = '';
   }
 }
 
 function compartirOferta(oferta) {
-  const url  = oferta.url_oferta || window.location.href;
+  const url  = avisoUrl(oferta) || window.location.href;
   const titulo = oferta.cargo || 'Oferta laboral';
   const texto  = `${titulo} — ${oferta.institucion || 'Institución pública'}`;
   if (navigator.share) {
@@ -420,7 +485,7 @@ if (window.Comparador) {
   tray.querySelector('.cop-cmp-tray-clear').onclick = () => Comparador.limpiar();
 
   Comparador.config({
-    fetchOferta: async (id) => (await fetch(`${API_BASE}/api/ofertas/${id}`)).json(),
+    fetchOferta: async (id) => obtenerOferta(Number(id)),
     normalizar: (raw) => normalizarOfertaFav(raw),
     onVerDetalles: (id) => abrirModal(id),
   });
@@ -443,3 +508,6 @@ if (window.Comparador) {
 }
 
 renderFavs();
+document.getElementById('fav-refresh')?.addEventListener('click', actualizarFavoritos);
+actualizarFavoritos();
+window.addEventListener('pageshow', e => { if (e.persisted && !actualizando) { verificacion.clear(); renderFavs(); actualizarFavoritos(); } });

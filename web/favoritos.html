@@ -203,6 +203,7 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
   </div>
 
   <!-- Grid de favoritos -->
+  <div class="fav-guardado" style="margin:0 0 16px"><button type="button" class="btn-fav-detail" id="fav-refresh">Actualizar estados</button> <span id="fav-refresh-status" role="status" aria-live="polite"></span></div>
   <div class="favs-grid" id="favs-grid"></div>
 
   <!-- Sugerencias de cursos según los cargos guardados (las pinta cursos-sugeridos.js;
@@ -259,9 +260,9 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
 <!-- Ficha de detalle compartida (integracion). profesiones.js es opcional
      (resaltado por familia); ficha-oferta.js expone window.FichaOferta. -->
 <script src="integracion/profesiones.js"></script>
-<script src="integracion/ficha-oferta.js"></script>
-<script src="integracion/comparador.js"></script>
-<script src="favoritos.js"></script>
+<script src="integracion/ficha-oferta.js?v=20270101"></script>
+<script src="integracion/comparador.js?v=20270101"></script>
+<script src="favoritos.js?v=20270101"></script>
 
 <!-- Sugerencia de cursos según los cargos guardados. cursos-data.js es el
      fallback del directorio si la API no responde. -->

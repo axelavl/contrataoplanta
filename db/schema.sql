@@ -725,7 +725,7 @@ BEGIN
         fecha_cierre_detectada = NOW()
     WHERE activa = TRUE
       AND fecha_cierre IS NOT NULL
-      AND fecha_cierre < CURRENT_DATE;
+      AND fecha_cierre < (NOW() AT TIME ZONE 'America/Santiago')::date;
     GET DIAGNOSTICS v_count = ROW_COUNT;
     RETURN v_count;
 END;
