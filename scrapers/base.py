@@ -39,6 +39,7 @@ import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
@@ -435,9 +436,13 @@ TOLERANCIA_DIAS_CIERRE = 0     # gatekeeper nuevo: no publicar si fecha_cierre <
 VIDA_UTIL_SIN_CIERRE_DIAS = 60 # criterio subsidiario legacy
 
 
+def _hoy_chile() -> date:
+    return datetime.now(ZoneInfo("America/Santiago")).date()
+
+
 def es_vigente(fecha_cierre: date | None, fecha_publicacion: date | None) -> bool:
     """Determina si una oferta está dentro de un rango temporal razonable."""
-    hoy = date.today()
+    hoy = _hoy_chile()
 
     if fecha_cierre is not None:
         if fecha_cierre >= hoy:
@@ -570,7 +575,7 @@ def extraer_fecha_cierre(texto: str) -> date | None:
     if not fechas:
         return None
 
-    hoy = date.today()
+    hoy = _hoy_chile()
     limite_inferior = hoy - timedelta(days=30)
     fechas_relevantes = [f for f in fechas if f >= limite_inferior]
     if not fechas_relevantes:
@@ -1765,7 +1770,7 @@ def limpiar_vencidas(conn) -> int:
                 fecha_cierre_detectada = COALESCE(fecha_cierre_detectada, NOW())
             WHERE activa = TRUE
               AND fecha_cierre IS NOT NULL
-              AND fecha_cierre < CURRENT_DATE
+              AND fecha_cierre < (NOW() AT TIME ZONE 'America/Santiago')::date
             """
         )
         cerradas = cur.rowcount
@@ -2873,7 +2878,7 @@ class LegacyBaseScraper(abc.ABC):
         return " AND ".join(conditions), params
 
     def _resolve_estado(self, fecha_cierre: date | None) -> str:
-        if fecha_cierre and fecha_cierre < date.today():
+        if fecha_cierre and fecha_cierre < _hoy_chile():
             return "vencido"
         return "activo"
 
