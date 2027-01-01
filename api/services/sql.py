@@ -399,6 +399,88 @@ def build_cargo_relevance(q: str) -> tuple[str, list[Any]]:
     return (f"CASE WHEN {expr} LIKE %s THEN 0 ELSE 2 END, ", params)
 
 
+# ── Sin experiencia laboral previa ───────────────────────────────────────
+# No confundir "deseable" con un requisito habilitante. Las expresiones son
+# deliberadamente acotadas: la ausencia de texto no equivale a 0 años y el
+# filtro sólo orienta; no certifica el cumplimiento del resto de las bases.
+# ARE de PostgreSQL (\m/\M delimitan palabras); sin unaccent ni translate.
+_EXPERIENCIA = r"\mexperiencia(?:\s+(?:laboral|profesional|previa|general|espec[ií]fica|comprobable)){0,3}\M"
+_DURACION = r"\m(?:[1-9][0-9]*|un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\s+(?:a[ñn]os?|mes(?:es)?)\M"
+_EXP_NO_EXIGIDA = (
+    r"(?:\msin\s+experiencia\M"
+    r"|\mno\s+(?:se\s+)?(?:requiere[n]?|exige[n]?|solicita[n]?|necesita[n]?)\s+experiencia\M"
+    rf"|{_EXPERIENCIA}\s*(?::\s*)?no\s+(?:requerida|exigida|excluyente|necesaria|obligatoria|ser[aá]\s+requisito)\M"
+    r"|\mexperiencia\s*(?::\s*)?deseable\M|\mdeseable\s+experiencia\M"
+    rf"|{_EXPERIENCIA}\s*(?::\s*)?(?:de\s+)?0\s*(?:a[ñn]os?|mes(?:es)?|a\s+\d+\s+a[ñn]os?)\M"
+    rf"|\m0\s+(?:a[ñn]os?|mes(?:es)?)\s+(?:de\s+)?{_EXPERIENCIA}"
+    rf"|{_EXPERIENCIA}[^.;,\r\n•]{{0,50}}{_DURACION}\s*\(?\s*no\s+(?:excluyente|obligatoria)\M"
+    rf"|{_DURACION}\s+(?:de\s+)?{_EXPERIENCIA}\s*\(?\s*no\s+(?:excluyente|obligatoria)\M)"
+)
+# Separar cláusulas (y encabezados adyacentes de experiencia cuando el scraper
+# aplanó la ficha). No basta con vetar "2 años" en la oferta: puede pertenecer
+# a una capacitación deseable, expresarse como alternativa, o ser otra cosa.
+_EXP_SEPARADOR = r"[.;,\r\n•]+|\s+(?:pero|sin\s+embargo|no\s+obstante)\s+|\s+(?=\mexperiencia\s+(?:requerida|deseable|obligatoria|excluyente)\s*:)"
+_EXP_ALTERNATIVA = (
+    r"(?:\mcon\s+o\s+sin\s+experiencia\M|\m(?:o|y/o)\s+(?:reci[eé]n\s+(?:egresad[oa]s?|titulad[oa]s?)\s+)?sin\s+experiencia\M"
+    r"|\m(?:o|y/o)\s+reci[eé]n\s+(?:egresad[oa]s?|titulad[oa]s?)\M"
+    r"|\m(?:o|y/o)\s+no\s+(?:se\s+)?(?:requiere[n]?|exige[n]?)\s+experiencia\M"
+    r"|\msin\s+experiencia\M[^.;,\r\n•]{0,50}\s+o\s+"
+    r"|\m0\s*(?:a|[-–])\s*\d+\s*(?:a[ñn]os?|mes(?:es)?)\M)"
+)
+_EXP_HARD = (
+    # La exigencia explícita vence una mención meramente deseable incluso si
+    # están en la misma cláusula. Negaciones directas no son exigencias.
+    rf"(?:(?<!\mno\s{{1,8}})(?<!\mno\s{{1,8}}se\s{{1,8}})\m(?:se\s+)?(?:requiere[n]?|exige[n]?)\s+(?:contar\s+con\s+)?(?:{_DURACION}\s+(?:de\s+)?)?{_EXPERIENCIA}"
+    rf"|\m(?:debe[n]?|deber[aá]n?)\s+(?:acreditar|contar\s+con|tener)\s+(?:{_DURACION}\s+(?:de\s+)?)?{_EXPERIENCIA}"
+    rf"|{_EXPERIENCIA}\s*(?::\s*)?(?:obligatoria|exigible|excluyente)\M"
+    rf"|{_EXPERIENCIA}[^.;,\r\n•]{{0,65}}{_DURACION}\s*\(?\s*(?:obligatori[oa]|exigible|excluyente)\M"
+    rf"|{_DURACION}\s+(?:de\s+)?{_EXPERIENCIA}\s*(?:m[ií]nim[ao]\s+)?\(?\s*(?:obligatori[oa]|exigible|excluyente)\M"
+    r"|\m(?:no\s+(?:se\s+)?(?:acepta\w*|admite\w*|considera\w*|permite\w*|postular)|abstenerse)[^.;,\r\n•]{0,80}\msin\s+experiencia\M"
+    r"|\msin\s+experiencia\M[^.;,\r\n•]{0,80}\mno\s+(?:se\s+)?(?:acepta\w*|admite\w*|considera\w*|puede[n]?\s+postular)\M)"
+)
+_EXP_MINIMO = (
+    rf"(?:{_EXPERIENCIA}\s+(?:requerida|exigida)\s*:"
+    rf"|{_EXPERIENCIA}\s*[:\-]?\s*(?:(?:m[ií]nim[ao]|al\s+menos|a\s+lo\s+menos|desde|de|comprobable|acreditable)\s+){{0,4}}{_DURACION}"
+    rf"|{_DURACION}\s+(?:de\s+)?{_EXPERIENCIA})"
+)
+_EXP_NO_MINIMO = (
+    # Una duración explícitamente opcional (deseable, no excluyente, hasta
+    # un máximo o 0–N) no es un mínimo. La práctica profesional o beca
+    # no se consideran años de experiencia laboral si no hay otra exigencia.
+    rf"(?:{_EXP_NO_EXIGIDA}|{_EXP_ALTERNATIVA}"
+    r"|\m(?:deseable|preferible|idealmente|se\s+valorar[aá])\M"
+    r"|\mhasta\s+\d+\s*(?:a[ñn]os?|mes(?:es)?)\M)"
+)
+
+
+def _sin_experiencia_where() -> tuple[str, list[Any]]:
+    """SQL parametrizado, sólo sobre filas con una señal positiva.
+
+    Ambas columnas de requisitos importan aunque la primera no sea NULL.
+    El CASE evita dividir en cláusulas toda la tabla para un filtro optativo.
+    Si hay una contradicción en una cláusula distinta, vence la exigencia.
+    Una alternativa sin experiencia expresamente indicada en la misma
+    cláusula prevalece sobre la duración de la otra alternativa.
+    """
+    texto = "concat_ws(E'\\n', o.cargo, o.descripcion, o.requisitos, o.requisitos_texto)"
+    sql = (
+        # Evita ejecutar la regex de positivos sobre avisos que ni siquiera
+        # mencionan experiencia (salvo el 0 estructurado).
+        f"(CASE WHEN ({texto} ~* %s OR o.experiencia_anos = 0) THEN "
+        f"CASE WHEN ({texto} ~* %s OR o.experiencia_anos = 0) "
+        # Si consta antigüedad positiva estructurada, sólo la alternativa
+        # explícita permite retener el resultado.
+        f"AND (COALESCE(o.experiencia_anos, 0) <= 0 OR {texto} ~* %s) "
+        "THEN NOT EXISTS ("
+        f"SELECT 1 FROM regexp_split_to_table({texto}, %s, 'i') AS exp(clausula) "
+        "WHERE (exp.clausula ~* %s AND exp.clausula !~* %s) "
+        "OR (exp.clausula ~* %s AND exp.clausula !~* %s)"
+        ") ELSE FALSE END ELSE FALSE END)"
+    )
+    return sql, ["experiencia", _EXP_NO_EXIGIDA, _EXP_ALTERNATIVA, _EXP_SEPARADOR,
+                 _EXP_HARD, _EXP_ALTERNATIVA, _EXP_MINIMO, _EXP_NO_MINIMO]
+
+
 def build_ofertas_filters(
     q: str | None = None,
     region: str | None = None,
@@ -604,39 +686,8 @@ def build_ofertas_filters(
         where.append("COALESCE(o.detectada_en, o.creada_en, o.fecha_scraped, o.actualizada_en) >= NOW() - INTERVAL '24 hours'")
 
     if sin_experiencia:
-        # "Sin experiencia": ofertas que no exigen experiencia previa. No hay un
-        # campo estructurado confiable (experiencia_anos casi nunca se captura),
-        # así que es best-effort por texto sobre cargo + descripción + requisitos.
-        #
-        # Rendimiento: antes se generaban 12 cláusulas `LIKE %s`, cada una
-        # recomputando lower(translate(cargo||descripcion||requisitos)) por fila.
-        # En un scan completo eso normalizaba el texto 12 veces por fila y el
-        # filtro hacía timeout. Se colapsa a UNA sola regex case-insensitive
-        # (`~*`), evaluada una vez por fila; además se omite el translate porque
-        # todas las frases son ASCII (no dependen de tildes).
-        texto_oferta = (
-            "(COALESCE(o.cargo, '') || ' ' || COALESCE(o.descripcion, '') || ' ' "
-            "|| COALESCE(o.requisitos, o.requisitos_texto, ''))"
-        )
-        frases = [
-            "sin experiencia",
-            "no requiere experiencia",
-            "no se requiere experiencia",
-            "no requieren experiencia",
-            "no exige experiencia",
-            "no se exige experiencia",
-            "no requiere experiencia previa",
-            "experiencia no requerida",
-            "experiencia no excluyente",
-            "experiencia no sera requisito",
-            "experiencia deseable",
-            "experiencia no necesaria",
-        ]
-        # Las frases son constantes controladas (solo letras y espacios), así que
-        # se unen crudas en la alternancia; no hay metacaracteres que escapar.
-        patron = "(" + "|".join(frases) + ")"
-        # Si algún scraper sí pobló los años de experiencia y son 0, también cuenta.
-        where.append(f"({texto_oferta} ~* %s OR o.experiencia_anos = 0)")
-        params.append(patron)
+        fragmento, exp_params = _sin_experiencia_where()
+        where.append(fragmento)
+        params.extend(exp_params)
 
     return (" WHERE " + " AND ".join(where)) if where else "", params
