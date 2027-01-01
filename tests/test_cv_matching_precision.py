@@ -126,3 +126,19 @@ def test_no_promueve_descripcion_a_requisito():
     o["descripcion"] = "Título de Abogado. Grandes oportunidades."
     r = cm.afinidad(p, o)
     assert r.nucleo and r.banda != "alta"
+
+
+def test_ingenieria_industrial_en_minas_no_equivale_automaticamente():
+    p = perfil("Ingeniera Civil Industrial\nSantiago\n2020 - actualidad: Jefa de planificación")
+    r = cm.afinidad(p, oferta("Jefe de Unidad Planificación Mina",
+                             "Título profesional en Ingeniería Civil en Minas o Ingeniería Civil Industrial en Minas."))
+    assert r.banda != "alta"
+    assert any("Minas" in x for x in r.reparos)
+
+
+def test_detecta_experiencia_en_etiqueta_de_requisitos():
+    p = perfil("Administrador Público\nSantiago\n2020 - actualidad: Analista")
+    r = cm.afinidad(p, oferta("Profesional de gestión",
+                             "Título de Administrador Público. Experiencia: Posee al menos 1 año en el sector público."))
+    assert r.banda != "alta"
+    assert any("año solicitado" in x or "1 año" in x for x in r.razones + r.reparos)
