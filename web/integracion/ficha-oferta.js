@@ -13,7 +13,8 @@
  *   {
  *     cargo, institucion, verificada:Boolean, sector, tipo, region, comuna,
  *     jornada, renta:Number|null, fechaPublicacion:String, fechaCierre:String,
- *     diasRestantes:Number, portal:String, portalUrl:String, basesUrl:String|null,
+ *     estado: 'active'|'closing_today'|'upcoming'|'closed'|'unknown',
+ *     diasRestantes:Number|null, portal:String, portalUrl:String, basesUrl:String|null,
  *     objetivo:String|null,
  *     funciones:[String],
  *     requisitos:{ obligatorios:[], formacion:[], experiencia:[],
@@ -35,7 +36,7 @@
 
   const norm = (s) => (s || '').toString().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
   const escHtml = (s) => String(s == null ? '' : s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   const escRx = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // Acepta Number (lo formatea) o String ya formateado (lo deja tal cual,
   // p.ej. rangos "$1.200.000 – $1.800.000" o con grado EUS). null => oculta.
@@ -208,16 +209,39 @@
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && overlay.classList.contains('is-open')) cerrar(); });
   }
 
-  function diasLabel(d, fecha) {
-    let estado = 'ok', txt;
-    if (d == null) { estado = 'unknown'; txt = 'Plazo no informado'; }
-    else if (d < 0) { estado = 'closed'; txt = 'Postulaciones cerradas'; }
-    else if (d === 0) { estado = 'urg'; txt = 'Cierra hoy'; }
-    else if (d === 1) { estado = 'urg'; txt = 'Cierra mañana'; }
-    else if (d <= 5) { estado = 'mid'; txt = 'Cierra en ' + d + ' días'; }
-    else { estado = 'ok'; txt = 'Cierra en ' + d + ' días'; }
-    if (fecha) txt += ' · ' + fecha;
+  // La fecha no acredita que una convocatoria esté abierta. El estado de
+  // la API tiene prioridad; sin estado, únicamente se informa el plazo.
+  function diasLabel(d, fecha, estadoApi) {
+    let estado = 'unknown', txt = 'Estado no confirmado';
+    if (estadoApi === 'closed') { estado = 'closed'; txt = 'Postulaciones cerradas según el portal'; }
+    else if (estadoApi === 'upcoming') { txt = 'Próximamente · aún no abre postulaciones'; }
+    else if (estadoApi === 'closing_today') { estado = 'urg'; txt = 'Cierra hoy · confirma la hora en las bases'; }
+    else if (estadoApi === 'active') {
+      estado = 'ok';
+      if (!Number.isInteger(d) || d < 0) txt = 'Disponible según el portal · confirma el plazo';
+      else if (d === 0) { estado = 'urg'; txt = 'Cierra hoy · confirma la hora en las bases'; }
+      else if (d === 1) { estado = 'urg'; txt = 'Cierra mañana'; }
+      else { estado = d <= 5 ? 'mid' : 'ok'; txt = 'Cierra en ' + d + ' días'; }
+    } else if (Number.isInteger(d) && d < 0) {
+      txt = 'Fecha informada ya pasada · estado no confirmado';
+    }
+    if (fecha) txt += ' · Fecha de cierre informada: ' + fecha;
     return { estado, txt };
+  }
+
+  function urlHttp(valor) {
+    try {
+      const url = new URL(valor);
+      return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password ? url.href : null;
+    } catch { return null; }
+  }
+
+  function urlBases(valor, portal) {
+    const base = urlHttp(valor);
+    if (!base || base === urlHttp(portal)) return null;
+    const url = new URL(base);
+    return ['www.empleospublicos.cl', 'empleospublicos.cl'].includes(url.hostname) &&
+      !url.search && ['/', '/index.aspx'].includes(url.pathname.toLowerCase()) ? null : base;
   }
 
   function abrir(oferta, ctx) {
@@ -274,7 +298,7 @@
     } else { why.hidden = true; why.innerHTML = ''; }
 
     // plazo
-    const pl = diasLabel(oferta.diasRestantes, oferta.fechaCierre);
+    const pl = diasLabel(oferta.diasRestantes, oferta.fechaCierre, oferta.estado);
     const mp = $('cop-plazo'); mp.className = 'cop-plazo is-' + pl.estado;
     $('cop-plazo-v').textContent = pl.txt;
 
@@ -305,8 +329,11 @@
       ? `<div class="cop-sec"><div class="cop-sec-t">Objetivo del cargo</div><p class="cop-objetivo cop-clamp">${hl(oferta.objetivo)}</p><button class="cop-desc-toggle" type="button" hidden>Ver más</button></div>` : '';
 
     // Correo de contacto (reconocido del texto de la oferta).
-    const contacto = oferta.email
-      ? `<div class="cop-sec cop-contacto"><div class="cop-sec-t">Contacto</div><p class="cop-contacto-p">${escHtml(oferta.emailLabel || 'Correo')}: <a class="cop-mail" href="mailto:${escHtml(oferta.email)}">${escHtml(oferta.email)}</a></p>${oferta.emailConsultas ? `<p class="cop-contacto-p">Correo de consultas: <a class="cop-mail" href="mailto:${escHtml(oferta.emailConsultas)}">${escHtml(oferta.emailConsultas)}</a></p>` : ''}</div>` : '';
+    const esAbierta = ['active', 'closing_today'].includes(oferta.estado);
+    const emailSeguro = (s) => typeof s === 'string' && /^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/i.test(s);
+    const correoLabel = !esAbierta && /postul/i.test(oferta.emailLabel || '') ? 'Correo informado en el aviso' : (oferta.emailLabel || 'Correo');
+    const contacto = emailSeguro(oferta.email)
+      ? `<div class="cop-sec cop-contacto"><div class="cop-sec-t">Contacto</div><p class="cop-contacto-p">${escHtml(correoLabel)}: <a class="cop-mail" href="mailto:${escHtml(oferta.email)}">${escHtml(oferta.email)}</a></p>${emailSeguro(oferta.emailConsultas) ? `<p class="cop-contacto-p">Correo de consultas: <a class="cop-mail" href="mailto:${escHtml(oferta.emailConsultas)}">${escHtml(oferta.emailConsultas)}</a></p>` : ''}</div>` : '';
 
     const rq = oferta.requisitos || {};
     const reqInner = sub('Obligatorios', rq.obligatorios) + sub('Formación', rq.formacion) +
@@ -340,7 +367,7 @@
     $('cop-body').innerHTML = grid + rentaTabla + contacto + objetivo + requisitos +
       sec('Funciones principales', oferta.funciones, false) +
       sec('Condiciones del cargo', oferta.condiciones, false) +
-      sec('Cómo postular', oferta.comoPostular, true);
+      sec(esAbierta ? 'Cómo postular' : 'Instrucciones del aviso (referencia)', oferta.comoPostular, true);
 
     // Cada título de sección es un botón de contraer/expandir (accesible por
     // teclado). El chevron y el ocultamiento del cuerpo los maneja el CSS.
@@ -353,10 +380,26 @@
     });
 
     // acciones
-    $('cop-bases').style.display = oferta.basesUrl ? '' : 'none';
-    $('cop-portal').textContent = oferta.portal ? ('Te llevamos a ' + oferta.portal + ' · sitio oficial del organismo') : '';
-    $('cop-apply').onclick = () => (ctx.onPostular ? ctx.onPostular(oferta) : (oferta.portalUrl && window.open(oferta.portalUrl, '_blank', 'noopener')));
-    $('cop-bases').onclick = () => (ctx.onBases ? ctx.onBases(oferta) : (oferta.basesUrl && window.open(oferta.basesUrl, '_blank', 'noopener')));
+    const portalUrl = urlHttp(oferta.portalUrl);
+    const basesUrl = urlBases(oferta.basesUrl, portalUrl);
+    const aplicar = $('cop-apply');
+    aplicar.hidden = false;
+    aplicar.disabled = !portalUrl;
+    aplicar.style.display = '';
+    aplicar.textContent = portalUrl
+      ? (esAbierta ? 'Ir al portal de postulación →' : 'Ver aviso oficial ↗')
+      : 'Enlace al aviso no disponible';
+    aplicar.onclick = portalUrl ? () => {
+      if (esAbierta && ctx.onPostular) ctx.onPostular(oferta);
+      else window.open(portalUrl, '_blank', 'noopener,noreferrer');
+    } : null;
+    $('cop-bases').hidden = !basesUrl;
+    $('cop-bases').style.display = basesUrl ? '' : 'none';
+    $('cop-bases').disabled = !basesUrl;
+    $('cop-bases').onclick = basesUrl ? () => (ctx.onBases ? ctx.onBases(oferta) : window.open(basesUrl, '_blank', 'noopener,noreferrer')) : null;
+    $('cop-portal').textContent = portalUrl
+      ? ('Enlace externo: ' + new URL(portalUrl).hostname + ' · confirma las condiciones en la fuente.')
+      : 'Consulta las bases si están disponibles.';
     // Botón guardar: refleja estado inicial (ctx.guardada) y alterna al click.
     let _guardada = !!ctx.guardada;
     const _btnFav = $('cop-fav');
@@ -394,7 +437,7 @@
     const _btnShare = $('cop-share');
     _btnShare.textContent = '↗ Compartir';
     _btnShare.onclick = () => {
-      const url = oferta.shareUrl || oferta.portalUrl || (global.location && global.location.href) || '';
+      const url = urlHttp(oferta.shareUrl) || portalUrl || (global.location && global.location.href) || '';
       const titulo = oferta.cargo || 'Oferta de empleo público';
       const texto = titulo + (oferta.institucion ? ' — ' + oferta.institucion : '');
       if (ctx.onCompartir) { ctx.onCompartir(oferta); return; }
@@ -440,5 +483,5 @@
     document.body.style.overflow = '';
   }
 
-  global.FichaOferta = { abrir, cerrar };
+  global.FichaOferta = { abrir, cerrar, diasLabel, urlHttp, urlBases };
 })(window);
