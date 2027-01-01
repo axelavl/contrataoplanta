@@ -143,3 +143,26 @@ test('comparador no presenta días de postulación para ofertas cerradas o futur
   assert.doesNotMatch(plazos.join(' '), /5 días/);
   dom.window.close();
 });
+
+test('activos mezclados: el componente compartido anterior no rompe favoritos/comparador', async () => {
+  const { dom, w, d } = setup('favoritos.html');
+  delete w.FichaOferta.diasLabel;
+  w.eval(read('rich-text.js'));
+  w.eval(read('integracion/comparador.js'));
+  w.localStorage.setItem('fav_contrataoplanta', JSON.stringify([seed]));
+  w.fetch = async () => ({ ok:true, json:async()=>closed });
+  w.eval(read('favoritos.js'));
+  for(let i=0;i<100 && d.querySelector('#fav-refresh').disabled;i++) await tick();
+  assert.match(d.querySelector('#fav-card-42121').textContent, /cerradas según el portal/);
+  d.querySelector('[data-fav-detalle="42121"]').click();
+  for(let i=0;i<100 && !d.querySelector('#modal').classList.contains('open');i++) await tick();
+  assert.match(d.querySelector('#modal-cierre').textContent, /cerradas según el portal/);
+  assert.match(d.querySelector('#modal-btn-postular').textContent, /Ver aviso oficial/);
+  w.Comparador.toggle(42121); w.Comparador.toggle(42);
+  await w.Comparador.abrir({
+    fetchOferta: async id => ({ id }),
+    normalizar: o => ({ cargo:'Cargo', estado:'closed', diasRestantes:5 })
+  });
+  assert.match(d.querySelector('.cop-cmp-plazo').textContent, /cerradas según el portal/);
+  dom.window.close();
+});
