@@ -1,0 +1,42 @@
+name: Favoritos y cierre Chile
+
+on:
+  push:
+    paths:
+      - 'web/**'
+      - 'scrapers/base.py'
+      - 'db/schema.sql'
+      - 'db/migrations_alembic/versions/20270101_0001_cierre_cl.py'
+      - 'tests/test_favoritos_estado.js'
+      - 'tests/test_cierre_hora_chile.*'
+      - '.github/workflows/favoritos-estado.yml'
+  pull_request:
+    paths:
+      - 'web/**'
+      - 'scrapers/base.py'
+      - 'db/schema.sql'
+      - 'db/migrations_alembic/versions/20270101_0001_cierre_cl.py'
+      - 'tests/test_favoritos_estado.js'
+      - 'tests/test_cierre_hora_chile.*'
+      - '.github/workflows/favoritos-estado.yml'
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install isolated DOM and SQL engine
+        run: npm install --prefix "$RUNNER_TEMP/fav-tests" --no-audit --no-fund jsdom@26.1.0 @electric-sql/pglite@0.6.4
+      - name: Regression tests
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/fav-tests/node_modules"
+          node --test tests/test_favoritos_estado.js tests/test_cierre_hora_chile.js
+          python tests/test_cierre_hora_chile.py
+          node tests/test_listado_jsdom.js
+          node tests/test_modal_jsdom.js
