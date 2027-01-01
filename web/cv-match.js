@@ -220,10 +220,10 @@
       retirar('Cancelamos la búsqueda en esta página y quitamos el archivo seleccionado. Si el envío ya llegó al servidor, su procesamiento puede terminar.');
     });
 
-    function elegir(f) {
+    function elegir(f, desdeInput) {
       invalidar();
       archivo = null;
-      input.value = '';
+      if (!desdeInput) input.value = '';
       nombre.textContent = '';
       setEstado('');
       if (f) {
@@ -238,10 +238,11 @@
           nombre.textContent = f.name;
         }
       }
+      if (!archivo) input.value = '';
       actualizarBoton();
     }
 
-    input.addEventListener('change', function () { elegir(input.files && input.files[0]); });
+    input.addEventListener('change', function () { elegir(input.files && input.files[0], true); });
     consent.addEventListener('change', function () {
       if (!consent.checked) {
         retirar('Retiraste la autorización. Quitamos el archivo y los resultados de esta página. Si el envío ya llegó al servidor, su procesamiento puede terminar.');
@@ -276,6 +277,7 @@
 
       fetch(API_BASE + '/api/cv/match', opciones)
         .then(function (resp) {
+          if (!vigente()) return null;
           return resp.json().catch(function () { return {}; }).then(function (body) {
             if (!resp.ok) {
               var msg = typeof body.detail === 'string' ? body.detail : '';
