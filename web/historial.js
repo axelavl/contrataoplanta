@@ -14,6 +14,7 @@ const API_BASE = _apiForzada
   : (_hostLocal ? 'http://localhost:8000' : RAILWAY_BACKEND);
 
 const state = { pagina: 1, q: '', region: '', tipo: '' };
+let solicitudLista = 0, solicitudDetalle = 0;
 
 function fmt(n) { return (n ?? 0).toLocaleString('es-CL'); }
 
@@ -29,27 +30,59 @@ function fmtFecha(s) {
   return d.toLocaleDateString('es-CL', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+function escHist(value) {
+  return String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+}
+function idHist(value) {
+  const n = typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value)) ? Number(value) : NaN;
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+function urlHist(value, flag) {
+  if (flag === false || typeof value !== 'string' || !/^https?:\/\//i.test(value.trim())) return null;
+  try {
+    const u = new URL(value.trim());
+    if (!['https:', 'http:'].includes(u.protocol) || !u.hostname || u.username || u.password) return null;
+    if (['www.empleospublicos.cl', 'empleospublicos.cl'].includes(u.hostname)
+        && !u.search && ['/', '/index.aspx'].includes(u.pathname.toLowerCase())) return null;
+    return u.href;
+  } catch { return null; }
+}
+function linksHist(o) {
+  const portalUrl = urlHist(o.url_oferta, o.url_oferta_valida);
+  const bases = urlHist(o.url_bases, o.url_bases_valida);
+  // La API puede usar url_original/oferta como fallback de bases: no duplicar
+  // ni eludir un flag negativo al tratar ese mismo enlace como un PDF.
+  const same = o.url_bases === o.url_oferta || (bases && bases === urlHist(o.url_oferta));
+  return { portalUrl, basesUrl: same ? null : bases };
+}
+function estadoHist(o) {
+  const e = String(o.estado || '').toLowerCase().trim();
+  if (['active', 'closing_today', 'upcoming', 'closed', 'unknown'].includes(e)) return e;
+  if (['cerrada', 'cerrado', 'cerrada_manual', 'vencido', 'finalizada', 'expired'].includes(e)) return 'closed';
+  return 'unknown';
+}
 function renderCard(o) {
   const tipo = o.tipo_contrato || o.tipo_cargo;
-  const estado = o.estado === 'cerrado' ? 'badge-cerrado' : 'badge-vencido';
-  const estadoLabel = o.estado === 'cerrado' ? 'Cerrado' : 'Vencido';
-  const urlOferta = o.url_oferta || o.url_bases;
-
+  const estado = estadoHist(o);
+  const estadoLabel = {closed:'Cerrada', active:'Vigente', closing_today:'Cierra hoy', upcoming:'Próxima', unknown:'Estado no informado'}[estado];
+  const {portalUrl, basesUrl} = linksHist(o);
+  const id = idHist(o.id);
   return `
     <div class="hist-card">
       <div>
-        <div class="hist-cargo">${o.cargo || 'Sin cargo'}</div>
-        <div class="hist-inst">${o.institucion || 'Sin institución'}</div>
+        <div class="hist-cargo">${escHist(o.cargo || 'Sin cargo')}</div>
+        <div class="hist-inst">${escHist(o.institucion || 'Sin institución')}</div>
         <div class="hist-meta">
-          <span class="badge ${estado}">${estadoLabel}</span>
-          ${tipo ? `<span class="badge badge-tipo">${tipo}</span>` : ''}
-          ${o.region ? `<span class="badge badge-region">${o.region}</span>` : ''}
+          <span class="badge ${estado === 'closed' ? 'badge-cerrado' : 'badge-tipo'}">${estadoLabel}</span>
+          ${tipo ? `<span class="badge badge-tipo">${escHist(tipo)}</span>` : ''}
+          ${o.region ? `<span class="badge badge-region">${escHist(o.region)}</span>` : ''}
         </div>
       </div>
       <div class="hist-derecho">
-        ${o.fecha_cierre ? `<span class="hist-fecha">Cerró: ${fmtFecha(o.fecha_cierre)}</span>` : ''}
-        <button type="button" class="hist-link hist-detalle" data-id="${o.id}">Ver detalles</button>
-        ${urlOferta ? `<a href="${urlOferta}" target="_blank" rel="noopener" class="hist-link">Ver oferta ↗</a>` : ''}
+        ${o.fecha_cierre ? `<span class="hist-fecha">Fecha de cierre: ${escHist(fmtFecha(o.fecha_cierre))}</span>` : ''}
+        ${id ? `<button type="button" class="hist-link hist-detalle" data-id="${id}">Ver detalles</button>` : ''}
+        ${portalUrl ? `<a href="${escHist(portalUrl)}" target="_blank" rel="noopener noreferrer" class="hist-link">Ver aviso oficial ↗</a>` : ''}
+        ${!portalUrl && basesUrl ? `<a href="${escHist(basesUrl)}" target="_blank" rel="noopener noreferrer" class="hist-link">Ver bases ↗</a>` : ''}
       </div>
     </div>
   `;
@@ -84,6 +117,7 @@ function renderPaginacion(total, paginas) {
 }
 
 function irPagina(p) {
+  if (!idHist(p)) return;
   state.pagina = p;
   cargar();
   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -98,11 +132,17 @@ function buscar() {
 }
 
 async function cargar() {
+  const solicitud = ++solicitudLista;
+  ++solicitudDetalle;
+  document.getElementById('detalle-estado').textContent = '';
+  window.FichaOferta?.cerrar?.();
   document.getElementById('lista').innerHTML = renderEsqueleto();
   document.getElementById('total-label').textContent = 'Cargando…';
   document.getElementById('paginacion').innerHTML = '';
 
-  const params = new URLSearchParams({ pagina: state.pagina, por_pagina: 50 });
+  const pagina = state.pagina;
+  const params = new URLSearchParams({ pagina, por_pagina: 50 });
+  if (state.q) params.set('q', state.q);
   if (state.region) params.set('region', state.region);
   if (state.tipo) params.set('tipo', state.tipo);
 
@@ -110,30 +150,33 @@ async function cargar() {
     const res = await fetch(`${API_BASE}/api/historial?${params}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const d = await res.json();
+    if (solicitud !== solicitudLista) return;
 
-    // Filtro de búsqueda local si se ingresó texto (historial no tiene param q)
-    let lista = d.ofertas || [];
-    if (state.q) {
-      const q = state.q.toLowerCase();
-      lista = lista.filter(o =>
-        (o.cargo || '').toLowerCase().includes(q) ||
-        (o.institucion || '').toLowerCase().includes(q)
-      );
+    // Contrato de historial: el servidor filtra y cuenta TODO el universo.
+    // No volver a filtrar sólo esta página ni confundir un error con cero.
+    const lista = d && d.historial;
+    if (!Array.isArray(lista) || !Number.isSafeInteger(d.total) || d.total < 0 ||
+        !Number.isSafeInteger(d.paginas) || d.paginas < 0 ||
+        lista.some(o => !o || !idHist(o.id))) throw new Error('Respuesta de historial inválida');
+    if (!lista.length && d.total > 0 && d.paginas > 0 && pagina > d.paginas) {
+      state.pagina = d.paginas;
+      return cargar();
     }
-
-    if (lista.length === 0) {
-      document.getElementById('lista').innerHTML = `<div class="estado-vacio">No se encontraron concursos cerrados con los filtros seleccionados.</div>`;
+    if (!lista.length && d.total !== 0) throw new Error('Respuesta de historial inconsistente');
+    if (d.total === 0) {
+      if (lista.length) throw new Error('Respuesta de historial inconsistente');
+      document.getElementById('lista').innerHTML = '<div class="estado-vacio">No se encontraron concursos cerrados con los filtros seleccionados.</div>';
       document.getElementById('total-label').textContent = '0 resultados';
       return;
     }
 
-    lista.forEach((o) => { if (o && o.id != null) _histPorId[o.id] = o; });
     document.getElementById('lista').innerHTML = lista.map(renderCard).join('');
     document.getElementById('total-label').textContent = `${fmt(d.total)} concurso${d.total !== 1 ? 's' : ''} en el historial`;
     renderPaginacion(d.total, d.paginas);
   } catch (e) {
-    document.getElementById('lista').innerHTML = `<div class="estado-vacio">No se pudo conectar con el servidor. Verifica que la API esté corriendo.</div>`;
-    document.getElementById('total-label').textContent = '';
+    if (solicitud !== solicitudLista) return;
+    document.getElementById('lista').innerHTML = '<div class="estado-vacio">No pudimos cargar el historial. <button type="button" class="hist-link" data-reintentar-lista>Reintentar</button></div>';
+    document.getElementById('total-label').textContent = 'Historial no disponible';
   }
 }
 
@@ -146,7 +189,8 @@ async function cargar() {
     const sel = document.getElementById('f-region');
     if (!sel) return;
     while (sel.options.length > 1) sel.remove(1);
-    regiones.forEach(r => {
+    if (!Array.isArray(regiones)) return;
+    regiones.filter(r => r && typeof r.nombre === 'string').forEach(r => {
       const opt = document.createElement('option');
       opt.value = r.nombre;
       opt.textContent = r.nombre;
@@ -158,35 +202,47 @@ async function cargar() {
 // ── Integración: ficha de detalle + handlers CSP-safe ──────────────
 // La CSP (script-src 'self', sin 'unsafe-inline') bloquea los onclick= inline,
 // así que Filtrar, paginación y "Ver detalles" se enganchan por delegación.
-const _histPorId = {};
-function _capTipo(t) { t = (t || '').toString().trim(); return t ? t.charAt(0).toUpperCase() + t.slice(1) : ''; }
-
+function _capTipo(t) {
+  t = String(t || '').trim();
+  if (t.toLowerCase() === 'codigo_trabajo') return 'Código del Trabajo';
+  return t ? t.charAt(0).toUpperCase() + t.slice(1) : '';
+}
+function correoHist(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/.test(value.trim()) ? value.trim() : null;
+}
 function normalizarOfertaHist(o) {
-  const sem = window.richText && window.richText.buildSemanticSections
-    ? window.richText.buildSemanticSections({ descripcion: o.descripcion || '', requisitos: o.requisitos_texto || o.requisitos || '' })
+  const id = idHist(o.id);
+  const requisitos = o.requisitos || o.requisitos_texto || '';
+  const sem = window.richText?.buildSemanticSections
+    ? window.richText.buildSemanticSections({ descripcion: o.descripcion || '', requisitos })
     : null;
   const req = (sem && sem.requisitos) || {};
-  const _correoOferta = window.extraerCorreoOferta
-    ? window.extraerCorreoOferta((o.descripcion || '') + '\n' + (o.requisitos_texto || o.requisitos || ''))
-    : null;
+  const extraido = window.extraerCorreoOferta
+    ? window.extraerCorreoOferta((o.descripcion || '') + '\n' + requisitos) : null;
+  const postulacion = correoHist(o.email_postulacion);
+  const consultas = correoHist(o.email_consultas);
+  const email = postulacion || consultas || correoHist(extraido?.email);
   const fmtRenta = (min, max, grado) => {
-    if (min) { const f = (n) => '$' + Number(n).toLocaleString('es-CL'); return (max && max !== min) ? `${f(min)} – ${f(max)}` : f(min); }
-    if (grado) return 'Grado ' + grado + ' EUS';
-    return null;
+    const f = n => '$' + Number(n).toLocaleString('es-CL');
+    if (min > 0) return max > 0 && max !== min ? `${f(min)} – ${f(max)}` : f(min);
+    if (max > 0) return 'Hasta ' + f(max);
+    return grado ? 'Grado ' + grado + ' EUS' : null;
   };
-  let portal = null;
-  try { if (o.url_oferta) portal = new URL(o.url_oferta).hostname.replace(/^www\./, ''); } catch (e) { /* noop */ }
+  const {portalUrl, basesUrl} = linksHist(o);
+  const portal = portalUrl ? new URL(portalUrl).hostname.replace(/^www\./, '') : null;
+  const ruta = id ? (typeof window.rutaOferta === 'function' ? window.rutaOferta(id, o.cargo) : '/oferta/' + id) : null;
   return {
+    id, estado: estadoHist(o),
     cargo: o.cargo || '', institucion: o.institucion || '', verificada: false,
     sector: o.sector || '', tipo: _capTipo(o.tipo_contrato || o.tipo_cargo),
     region: o.region || '', comuna: o.ciudad || '', jornada: o.jornada || '',
     renta: fmtRenta(o.renta_bruta_min, o.renta_bruta_max, o.grado_eus),
+    rentaTipo: o.renta_tipo || null,
+    rentaRegional: Array.isArray(o.renta_regional) ? o.renta_regional : null,
     fechaPublicacion: o.fecha_publicacion ? fmtFecha(o.fecha_publicacion) : null,
     fechaCierre: o.fecha_cierre ? fmtFecha(o.fecha_cierre) : null,
-    diasRestantes: (typeof o.dias_restantes === 'number') ? o.dias_restantes : null,
-    portal,
-    portalUrl: o.url_oferta || null,
-    basesUrl: (o.url_bases_valida === false) ? null : (o.url_bases || null),
+    diasRestantes: Number.isFinite(o.dias_restantes) ? o.dias_restantes : null,
+    portal, portalUrl, basesUrl,
     objetivo: (sem && sem.objetivo) || null,
     funciones: (sem && sem.funciones) || [],
     requisitos: {
@@ -195,9 +251,11 @@ function normalizarOfertaHist(o) {
     },
     condiciones: (sem && sem.condiciones) || [],
     comoPostular: (sem && sem.postulacion) || [],
-    email: _correoOferta ? _correoOferta.email : null,
-    emailLabel: _correoOferta ? _correoOferta.label : null,
-    shareUrl: (o.id != null ? (location.origin + window.rutaOferta(o.id, o.cargo)) : (o.url_oferta || null)),
+    email, emailLabel: postulacion ? 'Correo de postulación' : consultas ? 'Correo de consultas' : (email ? extraido?.label || 'Correo' : null),
+    emailConsultas: consultas && consultas !== email ? consultas : null,
+    numeroVacantes: o.numero_vacantes ?? null, calidadJuridica: o.calidad_juridica || null,
+    estamento: o.estamento || null, lugarDesempenio: o.lugar_desempenio || null,
+    shareUrl: ruta ? window.location.origin + ruta : portalUrl,
   };
 }
 
@@ -205,41 +263,71 @@ function _favToggleHist(o) {
   try {
     const KEY = 'fav_contrataoplanta';
     let favs = JSON.parse(localStorage.getItem(KEY) || '[]');
-    const i = favs.findIndex((f) => f.id === o.id);
+    const i = favs.findIndex((f) => idHist(f.id) === idHist(o.id));
     if (i >= 0) favs.splice(i, 1);
-    else favs.push({ id: o.id, cargo: o.cargo, institucion: o.institucion, region: o.region, fecha_cierre: o.fecha_cierre, url_oferta: o.url_oferta, guardado_en: new Date().toISOString() });
+    else favs.push({ id: o.id, cargo: o.cargo, institucion: o.institucion, region: o.region, fecha_cierre: o.fecha_cierre, url_oferta: linksHist(o).portalUrl, guardado_en: new Date().toISOString() });
     localStorage.setItem(KEY, JSON.stringify(favs));
   } catch (e) { /* noop */ }
 }
 function _favGuardadaHist(id) {
-  try { return JSON.parse(localStorage.getItem('fav_contrataoplanta') || '[]').some((f) => f.id === id); }
+  try { return JSON.parse(localStorage.getItem('fav_contrataoplanta') || '[]').some((f) => idHist(f.id) === idHist(id)); }
   catch (e) { return false; }
 }
 
 async function abrirFichaHist(id) {
-  let o = _histPorId[id];
-  if (!o) {
-    try { const res = await fetch(`${API_BASE}/api/ofertas/${id}`); if (res.ok) o = await res.json(); } catch (e) { /* noop */ }
+  id = idHist(id);
+  if (!id) return;
+  const solicitud = ++solicitudDetalle;
+  const estado = document.getElementById('detalle-estado');
+  estado.textContent = 'Cargando detalle…';
+  window.FichaOferta?.cerrar?.();
+  try {
+    // Las tarjetas contienen extractos truncados; siempre cargar detalle real.
+    const res = await fetch(`${API_BASE}/api/ofertas/${id}`);
+    if (!res.ok) throw new Error(res.status === 404 ? '404' : 'detalle');
+    const o = await res.json();
+    if (solicitud !== solicitudDetalle) return;
+    if (!o || idHist(o.id) !== id || !window.FichaOferta) throw new Error('detalle');
+    const normalizada = normalizarOfertaHist(o);
+    const abrir = u => { if (u) window.open(u, '_blank', 'noopener,noreferrer'); };
+    window.FichaOferta.abrir(normalizada, {
+      guardada: _favGuardadaHist(id),
+      onPostular: () => abrir(normalizada.portalUrl),
+      onBases: () => abrir(normalizada.basesUrl),
+      onGuardar: () => _favToggleHist(o),
+      comparando: window.Comparador ? window.Comparador.has(id) : false,
+      onComparar: () => {
+        if (!window.Comparador) return false;
+        const antes = window.Comparador.has(id);
+        const ahora = window.Comparador.toggle(id);
+        if (!antes && ahora === false) alert('Puedes comparar hasta ' + window.Comparador.MAX + ' ofertas');
+        return ahora;
+      },
+    });
+    // Compatibilidad con la ficha compartida anterior: desde el archivo los
+    // enlaces son sólo de consulta, no una invitación a postular.
+    const apply = document.getElementById('cop-apply');
+    if (apply) {
+      apply.textContent = 'Ver aviso oficial ↗';
+      apply.hidden = !normalizada.portalUrl;
+      apply.disabled = !normalizada.portalUrl;
+      apply.style.display = normalizada.portalUrl ? '' : 'none';
+    }
+    if (normalizada.estado === 'closed') {
+      const plazo = document.getElementById('cop-plazo');
+      const valor = document.getElementById('cop-plazo-v');
+      if (plazo) plazo.className = 'cop-plazo is-closed';
+      if (valor) valor.textContent = 'Postulaciones cerradas';
+    }
+    const portal = document.getElementById('cop-portal');
+    if (portal) portal.textContent = normalizada.portal ? 'Consultar aviso original en ' + normalizada.portal : '';
+    estado.textContent = '';
+  } catch (e) {
+    if (solicitud !== solicitudDetalle) return;
+    estado.textContent = e.message === '404'
+      ? 'Este aviso ya no está disponible en el historial.'
+      : 'No pudimos cargar el detalle. Vuelve a seleccionar Ver detalles para reintentar.';
   }
-  if (!o || !window.FichaOferta) {
-    const u = o && (o.url_oferta || o.url_bases);
-    if (u) window.open(u, '_blank', 'noopener');
-    return;
-  }
-  FichaOferta.abrir(normalizarOfertaHist(o), {
-    guardada: _favGuardadaHist(o.id),
-    onPostular: () => { const u = o.url_oferta || o.url_bases; if (u) window.open(u, '_blank', 'noopener'); },
-    onBases: () => { if (o.url_bases) window.open(o.url_bases, '_blank', 'noopener'); },
-    onGuardar: () => _favToggleHist(o),
-    comparando: window.Comparador ? Comparador.has(o.id) : false,
-    onComparar: () => {
-      if (!window.Comparador) return false;
-      const antes = Comparador.has(o.id);
-      const ahora = Comparador.toggle(o.id);
-      if (!antes && ahora === false) alert('Puedes comparar hasta ' + Comparador.MAX + ' ofertas');
-      return ahora;
-    },
-  });
 }
 
 document.getElementById('btn-filtrar')?.addEventListener('click', buscar);
@@ -251,9 +339,10 @@ document.getElementById('f-q')?.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') buscar();
 });
 document.getElementById('lista')?.addEventListener('click', (e) => {
+  if (e.target.closest('[data-reintentar-lista]')) { cargar(); return; }
   const b = e.target.closest('.hist-detalle');
   if (!b) return;
-  abrirFichaHist(parseInt(b.dataset.id, 10));
+  abrirFichaHist(idHist(b.dataset.id));
 });
 document.getElementById('paginacion')?.addEventListener('click', (e) => {
   const b = e.target.closest('[data-pagina]');

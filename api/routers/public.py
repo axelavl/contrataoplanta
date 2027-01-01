@@ -200,6 +200,25 @@ class Paginacion:
     def offset(self) -> int:
         return (self.pagina - 1) * self.por_pagina
 
+def _ofertas_order_sql(orden: str) -> str:
+    """Orden consistente entre buscador e historial, con desempate estable por ID."""
+    # Ofertas sin fecha_cierre van al final;
+    # dentro de cada grupo se ordena normalmente.
+    sin_fechas = "CASE WHEN fecha_cierre IS NULL THEN 1 ELSE 0 END ASC"
+    # "recientes" ordena por PRIMERA detección (detectada_en, alias en la CTE),
+    # no por fecha_scraped: el upsert de los scrapers refresca fecha_scraped en
+    # cada pasada, así que con ella el listado re-flotaba ofertas viejas
+    # re-visitadas y las recién detectadas no destacaban.
+    return {
+        "recientes":  f"{sin_fechas}, detectada_en DESC NULLS LAST, id DESC",
+        "cierre":     f"{sin_fechas}, fecha_cierre ASC NULLS LAST, id DESC",
+        "renta_desc": f"{sin_fechas}, renta_bruta_max DESC NULLS LAST, renta_bruta_min DESC NULLS LAST, id DESC",
+        "renta":      f"{sin_fechas}, renta_bruta_max DESC NULLS LAST, renta_bruta_min DESC NULLS LAST, id DESC",
+        "renta_asc":  f"{sin_fechas}, LEAST(COALESCE(renta_bruta_min, renta_bruta_max), COALESCE(renta_bruta_max, renta_bruta_min)) ASC NULLS LAST, id DESC",
+        "az":         f"{sin_fechas}, cargo ASC NULLS LAST, id ASC",
+    }.get(orden, f"{sin_fechas}, detectada_en DESC NULLS LAST, id DESC")
+
+
 @router.get("/api/ofertas")
 def get_ofertas(
     q: str | None = Query(None),
@@ -256,21 +275,7 @@ def get_ofertas(
         **(_destacadas_filtros() if destacadas else {}),
     )
 
-    # Ofertas sin fecha_cierre van al final;
-    # dentro de cada grupo se ordena normalmente.
-    sin_fechas = "CASE WHEN fecha_cierre IS NULL THEN 1 ELSE 0 END ASC"
-    # "recientes" ordena por PRIMERA detección (detectada_en, alias en la CTE),
-    # no por fecha_scraped: el upsert de los scrapers refresca fecha_scraped en
-    # cada pasada, así que con ella el listado re-flotaba ofertas viejas
-    # re-visitadas y las recién detectadas no destacaban.
-    order_sql = {
-        "recientes":  f"{sin_fechas}, detectada_en DESC NULLS LAST, id DESC",
-        "cierre":     f"{sin_fechas}, fecha_cierre ASC NULLS LAST, id DESC",
-        "renta_desc": f"{sin_fechas}, renta_bruta_max DESC NULLS LAST, renta_bruta_min DESC NULLS LAST, id DESC",
-        "renta":      f"{sin_fechas}, renta_bruta_max DESC NULLS LAST, renta_bruta_min DESC NULLS LAST, id DESC",
-        "renta_asc":  f"{sin_fechas}, LEAST(COALESCE(renta_bruta_min, renta_bruta_max), COALESCE(renta_bruta_max, renta_bruta_min)) ASC NULLS LAST, id DESC",
-        "az":         f"{sin_fechas}, cargo ASC NULLS LAST, id ASC",
-    }.get(orden, f"{sin_fechas}, detectada_en DESC NULLS LAST, id DESC")
+    order_sql = _ofertas_order_sql(orden)
 
     # Cuando hay búsqueda, anteponemos relevancia por cargo: los avisos cuyo
     # TÍTULO contiene la frase aparecen primero; los que solo la mencionan en la
@@ -767,6 +772,9 @@ def get_historial(
     comunas: str | None = Query(None, description="Lista de comunas separadas por coma"),
     solo_con_correo: bool = Query(False),
     sin_experiencia: bool = Query(False),
+    nuevas: bool = Query(False),
+    excluir_empleos_publicos: bool = Query(False),
+    orden: str = Query("recientes"),
     pagina: int = Query(1, ge=1, le=10000),
     por_pagina: int = Query(50, ge=1, le=200),
 ) -> dict[str, Any]:
@@ -786,9 +794,13 @@ def get_historial(
         comunas=comunas,
         solo_con_correo=solo_con_correo,
         sin_experiencia=sin_experiencia,
+        nuevas=nuevas,
+        excluir_empleos_publicos=excluir_empleos_publicos,
         solo_activas=False,
         closed_only=True,
     )
+    order_sql = _ofertas_order_sql(orden)
+    rel_sql, rel_params = build_cargo_relevance(q) if q else ("", [])
     sql = f"""
     WITH base AS (
         {ofertas_select_sql(truncate_text=True)}
@@ -796,11 +808,11 @@ def get_historial(
         {where_sql}
     )
     SELECT * FROM base
-    ORDER BY fecha_scraped DESC NULLS LAST
+    ORDER BY {rel_sql}{order_sql}
     LIMIT %s OFFSET %s
     """
     count_sql = f"SELECT COUNT(*) AS total {ofertas_base_sql()} {where_sql}"
-    rows = execute_fetch_all(sql, [*params, pag.por_pagina, pag.offset])
+    rows = execute_fetch_all(sql, [*params, *rel_params, pag.por_pagina, pag.offset])
     total_row = execute_fetch_one(count_sql, params)
     total = int(total_row["total"]) if total_row else 0
     paginas = math.ceil(total / pag.por_pagina) if total else 0
