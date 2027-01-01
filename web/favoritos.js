@@ -76,6 +76,19 @@ const estadosValidos = ['active', 'closing_today', 'upcoming', 'closed', 'unknow
 const estadoActual = o => estadosValidos.includes(o?.estado) ? o.estado : 'unknown';
 const abierta = o => ['active', 'closing_today'].includes(estadoActual(o));
 const diasApi = o => Number.isInteger(o?.dias_restantes) ? o.dias_restantes : null;
+function plazoActual(o, fecha) {
+  const dias = diasApi(o), estado = estadoActual(o);
+  const shared = window.FichaOferta?.diasLabel?.(dias, fecha, estado);
+  if (shared) return shared.txt;
+  // Compatibilidad si el componente compartido no se cargó o es una versión
+  // anterior: no convertir una fecha o el número de días en vigencia.
+  const label = estado === 'closed' ? 'Postulaciones cerradas según el portal'
+    : estado === 'upcoming' ? 'Próximamente'
+    : estado === 'closing_today' ? 'Cierra hoy · confirma la hora en las bases'
+    : estado === 'active' ? 'Disponible según el portal · confirma el plazo'
+    : 'Estado no confirmado';
+  return label + (fecha ? ' · Fecha de cierre informada: ' + fecha : '');
+}
 function urlSegura(s) {
   try { const u = new URL(s); return ['https:', 'http:'].includes(u.protocol) && !u.username && !u.password ? u.href : null; }
   catch { return null; }
@@ -174,8 +187,7 @@ function renderFavs() {
     const estado = estadoActual(o);
     const dias = diasApi(o);
     const fecha = formatFecha(dato.fecha_cierre);
-    const pl = window.FichaOferta?.diasLabel(dias, fecha, estado);
-    const txt = latest?.error || (pl?.txt ?? 'Estado no confirmado');
+    const txt = latest?.error || plazoActual(o, o ? fecha : null);
     const cls = estado === 'closed' || estado === 'closing_today' || (estado === 'active' && dias != null && dias <= 2)
       ? 'urgente' : (estado === 'active' && dias != null && dias <= 7 ? 'pronto' : (estado === 'active' ? 'ok' : 'sin'));
     const cierreHtml = `<span class="fav-cierre fav-cierre--${cls}">${escHtml(txt)}</span>` +
@@ -221,7 +233,7 @@ async function abrirModal(ofertaId) {
     if (token !== detalleGeneracion || !getFavs().some(f => f.id === ofertaId)) return;
     verificacion.set(ofertaId, { o });
     renderFavs();
-    if (window.FichaOferta) {
+    if (typeof window.FichaOferta?.diasLabel === 'function') {
       try { return abrirFichaFav(o); }
       catch (e) { console.warn('[ficha fav] fallo, uso modal legacy'); }
     }
@@ -352,8 +364,7 @@ function _abrirModalLegacy(o) {
 
     const cierreEl = document.getElementById('modal-cierre');
     const fecha = formatFecha(o.fecha_cierre);
-    const label = window.FichaOferta?.diasLabel(diasApi(o), fecha, estadoActual(o));
-    cierreEl.textContent = label?.txt || (estadoActual(o) === 'closed' ? 'Postulaciones cerradas según el portal' : 'Consulta el estado en el aviso oficial') + (fecha ? ' · ' + fecha : '');
+    cierreEl.textContent = plazoActual(o, fecha);
     cierreEl.style.color = '';
 
     // Requisitos y descripción con formato enriquecido
