@@ -464,7 +464,10 @@ def _sin_experiencia_where() -> tuple[str, list[Any]]:
     """
     texto = "concat_ws(E'\\n', o.cargo, o.descripcion, o.requisitos, o.requisitos_texto)"
     sql = (
-        f"(CASE WHEN ({texto} ~* %s OR o.experiencia_anos = 0) "
+        # Evita ejecutar la regex de positivos sobre avisos que ni siquiera
+        # mencionan experiencia (salvo el 0 estructurado).
+        f"(CASE WHEN ({texto} ~* %s OR o.experiencia_anos = 0) THEN "
+        f"CASE WHEN ({texto} ~* %s OR o.experiencia_anos = 0) "
         # Si consta antigüedad positiva estructurada, sólo la alternativa
         # explícita permite retener el resultado.
         f"AND (COALESCE(o.experiencia_anos, 0) <= 0 OR {texto} ~* %s) "
@@ -472,9 +475,9 @@ def _sin_experiencia_where() -> tuple[str, list[Any]]:
         f"SELECT 1 FROM regexp_split_to_table({texto}, %s, 'i') AS exp(clausula) "
         "WHERE (exp.clausula ~* %s AND exp.clausula !~* %s) "
         "OR (exp.clausula ~* %s AND exp.clausula !~* %s)"
-        ") ELSE FALSE END)"
+        ") ELSE FALSE END ELSE FALSE END)"
     )
-    return sql, [_EXP_NO_EXIGIDA, _EXP_ALTERNATIVA, _EXP_SEPARADOR,
+    return sql, ["experiencia", _EXP_NO_EXIGIDA, _EXP_ALTERNATIVA, _EXP_SEPARADOR,
                  _EXP_HARD, _EXP_ALTERNATIVA, _EXP_MINIMO, _EXP_NO_MINIMO]
 
 
