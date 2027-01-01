@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install pinned API test dependencies
-        run: pip install fastapi==0.138.1 starlette==1.3.1 python-multipart==0.0.31 psycopg2-binary==2.9.9 PyJWT==2.13.0 python-dotenv==1.2.2 'pydantic[email]==2.9.2' pdfplumber==0.11.9 requests==2.33.1 beautifulsoup4==4.12.3 pytest
+        run: pip install fastapi==0.138.1 starlette==1.3.1 python-multipart==0.0.31 psycopg2-binary==2.9.9 PyJWT==2.13.0 python-dotenv==1.2.2 'pydantic[email]==2.9.2' pdfplumber==0.11.9 aiohttp==3.14.1 requests==2.33.1 beautifulsoup4==4.12.3 pytest
       - name: Historical API regression (mocked database)
         run: pytest -q tests/test_historial_api.py
       - uses: actions/setup-node@v4
@@ -26,5 +26,6 @@ jobs:
           node-version: '22'
       - name: Historical UI regression (mocked fetch)
         run: |
+          npm install --prefix "$RUNNER_TEMP/historial-dom" --no-save jsdom@26.1.0
           node --check web/historial.js
-          node --test tests/test_historial_ui.js
+          NODE_PATH="$RUNNER_TEMP/historial-dom/node_modules" node --test tests/test_historial_ui.js

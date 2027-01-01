@@ -146,3 +146,35 @@ test('detalle atrasado/error no abre otro aviso ni reemplaza con extracto', asyn
   await tick();
   assert.equal(h.opened.length,1);
 });
+
+// Entrada de usuario real: HTML versionado + scripts compartidos, no red.
+test('integración DOM real: click carga detalle y conserva cerrado con fecha futura', async () => {
+  const {JSDOM} = require('jsdom');
+  const path = require('node:path');
+  const read = file => fs.readFileSync(path.join(__dirname, '..', 'web', file), 'utf8');
+  const dom = new JSDOM(read('historial.html'), {url:'http://localhost/historial',
+    runScripts:'outside-only',pretendToBeVisual:true});
+  const w = dom.window, requests = [];
+  const o = offer({descripcion:'Objetivo del cargo: Evaluar antecedentes municipales',
+    fecha_cierre:'2027-01-12', dias_restantes:10, renta_tipo:'liquida', renta_bruta_max:2000000});
+  w.fetch = async url => {
+    requests.push(url);
+    return response(url.includes('/regiones') ? [] : url.includes('/ofertas/42') ? o :
+      page([{...o,descripcion:'extracto'}],51,2));
+  };
+  w.scrollTo = () => {};
+  w.open = () => assert.fail('No abrir enlaces durante QA');
+  try {
+    for (const file of ['rich-text.js','integracion/profesiones.js','integracion/ficha-oferta.js']) w.eval(read(file));
+    w.eval(source);
+    await tick();
+    assert.match(w.document.getElementById('total-label').textContent,/51 concursos/);
+    w.document.querySelector('.hist-detalle').click();
+    await tick();
+    assert.ok(requests.some(x => x.endsWith('/api/ofertas/42')));
+    assert.match(w.document.querySelector('#cop-id').textContent,/42/);
+    assert.equal(w.document.querySelector('#cop-plazo-v').textContent,'Postulaciones cerradas');
+    assert.match(w.document.querySelector('#cop-apply').textContent,/Ver aviso oficial/);
+    assert.match(w.document.querySelector('#cop-body').textContent,/Renta líquida/);
+  } finally { dom.window.close(); }
+});
