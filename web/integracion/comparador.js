@@ -22,7 +22,7 @@
  *   Comparador.abrir({
  *     fetchOferta: async (id) => rawOfertaDeTuAPI,
  *     normalizar:  (raw) => ({ cargo, institucion, sector, tipo, region,
- *                              comuna, jornada, renta, diasRestantes,
+ *                              comuna, jornada, renta, estado, diasRestantes,
  *                              fechaCierre, portalUrl }),   // = esquema ficha
  *     onVerDetalles: (id) => abrirModal(id)
  *   });
@@ -203,15 +203,10 @@
     }));
 
     function plazoTxt(o) {
-      const d = o.diasRestantes;
-      let cls = 'ok', t;
-      if (d == null) { cls = 'unknown'; t = 'No informado'; }
-      else if (d < 0) { cls = 'urg'; t = 'Cerrada'; }
-      else if (d === 0) { cls = 'urg'; t = 'Cierra hoy'; }
-      else if (d === 1) { cls = 'urg'; t = 'Cierra mañana'; }
-      else if (d <= 5) { cls = 'mid'; t = d + ' días'; }
-      else { cls = 'ok'; t = d + ' días'; }
-      return `<span class="cop-cmp-plazo is-${cls}">${t}</span>`;
+      const pl = global.FichaOferta?.diasLabel(o.diasRestantes, null, o.estado);
+      const cls = pl?.estado === 'closed' ? 'urg' : (pl?.estado || 'unknown');
+      const t = pl?.txt || 'Estado no confirmado';
+      return `<span class="cop-cmp-plazo is-${cls}">${escHtml(t)}</span>`;
     }
   }
 
