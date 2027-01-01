@@ -128,3 +128,18 @@ test('entrada principal: normalizador no convierte un closed con plazo futuro en
   assert.equal(opened[0][0], closed.url_oferta);
   dom.window.close();
 });
+
+test('comparador no presenta días de postulación para ofertas cerradas o futuras', async () => {
+  const { dom, w, d } = setup('favoritos.html');
+  w.eval(read('integracion/comparador.js'));
+  w.Comparador.toggle(1); w.Comparador.toggle(2);
+  await w.Comparador.abrir({
+    fetchOferta: async id => ({ id }),
+    normalizar: o => ({ cargo: 'Cargo', estado: o.id === 1 ? 'closed' : 'upcoming', diasRestantes: 5 })
+  });
+  const plazos = [...d.querySelectorAll('.cop-cmp-plazo')].map(el=>el.textContent);
+  assert.match(plazos[0], /cerradas/);
+  assert.match(plazos[1], /Próximamente/);
+  assert.doesNotMatch(plazos.join(' '), /5 días/);
+  dom.window.close();
+});
